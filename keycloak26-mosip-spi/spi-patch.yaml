@@ -1,0 +1,17 @@
+spec:
+  template:
+    spec:
+      volumes:
+        - name: mosip-keycloak26-spi
+          configMap:
+            name: mosip-keycloak26-spi
+      containers:
+        - name: keycloak
+          env:
+            - name: MOSIP_PMP_CLIENT_ID
+              value: mosip-pms-client
+          volumeMounts:
+            - name: mosip-keycloak26-spi
+              mountPath: /opt/keycloak/providers/mosip-keycloak26-spi.jar
+              subPath: mosip-keycloak26-spi.jar
+              readOnly: true

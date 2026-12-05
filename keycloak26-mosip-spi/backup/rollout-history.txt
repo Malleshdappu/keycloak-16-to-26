@@ -1,0 +1,4 @@
+statefulset.apps/keycloak 
+REVISION  CHANGE-CAUSE
+1         <none>
+
