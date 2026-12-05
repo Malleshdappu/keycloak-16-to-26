@@ -1,82 +1,86 @@
-# MOSIP PMP Self-Registration with Keycloak 26.7.4
+# MOSIP PMP Registration Automation with Keycloak 26.7.4
 
 ## 1. Overview
 
-This document provides the end-to-end implementation steps to restore
-MOSIP Partner Management Portal (PMP) self-registration after migrating
-from Keycloak 16 to Keycloak 26.7.4.
+This guide provides a step-by-step procedure to automate
+MOSIP Partner Management Portal (PMP) registration and
+automatic partner role assignment using Keycloak 26.7.4.
 
-The implementation includes:
+The implementation adapts the original MOSIP registration
+SPI to support the Keycloak 26 Quarkus architecture.
 
-- Configuring MOSIP-specific registration fields.
-- Developing a Keycloak 26-compatible Custom Registration SPI.
-- Automatically assigning partner roles during self-registration.
-- Automatically registering partners in the PMS database.
-- Enabling successful PMP login.
+### Objectives
 
-### Implementation Highlights
+- Enable MOSIP partner registration.
+- Automatically assign the corresponding partner role.
+- Support existing PMS partner onboarding.
+- Automatically configure Keycloak User Profile.
+- Automatically configure Keycloak registration flow.
+- Avoid manual role assignment.
+- Avoid manual PMS database insertion.
+- Avoid Docker image rebuild.
+- Avoid Helm chart modifications.
+- Provide backup and revert functionality.
 
-- No Docker image rebuild.
-- No Helm chart modification.
-- No manual partner role assignment.
-- No manual database insertion.
+### Supported Partner Types
 
-## 2. Environment Details
-
-| Component | Configuration |
+| Partner Type | Keycloak Role |
 |---|---|
-| Source Keycloak | Keycloak 16 |
-| Target Keycloak | Keycloak 26.7.4 |
-| Keycloak Namespace | keycloak26 |
-| Keycloak StatefulSet | keycloak |
-| Keycloak Pod | keycloak-0 |
-| Keycloak Image | quay.io/keycloak/keycloak:26.7.4 |
-| Realm | mosip |
-| PMP Client ID | mosip-pms-client |
-| PMS Namespace | pms |
-| PMS Database | mosip_pms |
-| Working Directory | ~/keycloak26-pmp-registration |
+| Authentication Partner | AUTH_PARTNER |
+| Credential Partner | CREDENTIAL_PARTNER |
+| Device Provider | DEVICE_PROVIDER |
+| FTM Provider | FTM_PROVIDER |
+| ABIS Partner | ABIS_PARTNER |
+| SDK Partner | SDK_PARTNER |
 
-> **Note:** Replace the namespace, pod name, URLs and other
-> environment-specific values wherever applicable.
+Enable only the partner types approved for self-registration
+in the target MOSIP environment.
 
-## 3. Prerequisites
+### Implementation Workflow
 
-- Keycloak 26.7.4 deployed successfully.
-- MOSIP realm, users, clients and roles migrated.
-- PMS and AuthManager services running.
-- Kubernetes cluster access.
-- Keycloak Admin Console access.
-- PostgreSQL read access for validation.
-- Ubuntu, WSL or Linux workstation.
-- Java 21 JDK.
-- Git, kubectl, curl, jq and Python 3.
+```mermaid
+flowchart TD
+    A[Prepare WSL Environment] --> B[Configure Keycloak API Access]
+    B --> C[Configure Environment Variables]
+    C --> D[Execute install.sh]
+    D --> E[Clone Original MOSIP Repository]
+    E --> F[Generate Java SPI and Maven Configuration]
+    F --> G[Backup Existing Configuration]
+    G --> H[Build and Deploy SPI]
+    H --> I[Modify User Profile JSON]
+    I --> J[Configure Registration Flow]
+    J --> K[Partner Registration]
+    K --> L[Automatic Role Assignment]
+    L --> M[PMS Onboarding and Login]
+```
 
-## 4. Command Execution Locations
+### Compatibility
 
-Follow the execution location mentioned in each section.
-
-| Execution Location | Description |
+| Component | Version |
 |---|---|
-| Workstation | Local Ubuntu, WSL or Linux jumpbox |
-| Keycloak Admin Console | Keycloak configuration through browser |
-| Browser Console | Browser Developer Tools |
-| Keycloak Pod | Accessed using kubectl exec from workstation |
-| PostgreSQL | SQL Query Tool in pgAdmin or psql |
+| Original MOSIP Keycloak | v1.2.0.1 |
+| Target Keycloak | 26.7.4 |
+| PMS Backend | 1.2.2.2 |
+| Java | 21 |
+| Deployment | Kubernetes |
+| Workstation | Ubuntu WSL |
 
-All shell commands in this guide are executed from the workstation
-unless explicitly mentioned otherwise.
+> This guide covers fresh SPI installation on an existing
+> MOSIP environment running Keycloak 26.7.4.
+>
+> It does not install the complete MOSIP platform or
+> migrate the Keycloak database.
+>
+> The revised installer requires live validation before
+> production use.
 
-There is no requirement to manually enter the Keycloak container
-to compile the SPI.
+---
 
-## 5. Prepare the Working Environment
+## 2. Prepare the WSL Environment
 
-**Execution location:** Workstation
+### 2.1 Install Required Packages
 
-**Working directory:** Home directory
-
-### 5.1. Install Required Packages
+Execution location: Ubuntu WSL terminal.
 
 ```bash
 cd ~
@@ -84,164 +88,357 @@ cd ~
 sudo apt update
 
 sudo apt install -y \
-  openjdk-21-jdk \
   git \
-  jq \
   curl \
-  python3
+  jq \
+  python3 \
+  maven \
+  openjdk-21-jdk \
+  ca-certificates
 ```
 
-Verify the installed tools:
+Verify Java and Maven:
 
 ```bash
 java -version
 
-javac -version
-
-git --version
-
-jq --version
-
-python3 --version
-
-kubectl version --client
-```
-
-Ensure that Java and javac use version 21.
-
-### 5.2. Verify Kubernetes Cluster Access
-
-```bash
-cd ~
-
-kubectl config current-context
-
-kubectl get nodes
-
-kubectl get pods -n keycloak26
+mvn -version
 ```
 
 Expected output:
 
 ```text
-NAME                    READY   STATUS    RESTARTS
-keycloak-0              1/1     Running   0
-keycloak-postgresql-0   1/1     Running   0
+Java version: 21
+Apache Maven 3.x.x
 ```
 
-> **Important:** Verify that kubectl is connected to the correct
-> Kubernetes cluster before executing any modification commands.
+If kubectl is not installed, follow:
 
-### 5.3. Create the Project Directory
+https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/
+
+### 2.2 Verify Kubernetes Access
+
+Configure the kubeconfig provided by the Kubernetes
+administrator.
+
+```bash
+export KUBECONFIG="$HOME/.kube/config"
+```
+
+Verify connectivity:
+
+```bash
+kubectl config current-context
+
+kubectl get nodes
+
+kubectl get sts -A
+```
+
+Identify the Keycloak namespace and StatefulSet.
+
+Example:
+
+```text
+NAMESPACE    NAME       READY
+keycloak26   keycloak   1/1
+```
+
+Ensure the correct Kubernetes environment is selected.
+
+### 2.3 Create Working Directory
 
 ```bash
 cd ~
 
-mkdir -p keycloak26-pmp-registration
+mkdir -p mosip-keycloak26-registration
 
-cd ~/keycloak26-pmp-registration
+cd ~/mosip-keycloak26-registration
 ```
 
-Create the required directories:
+All implementation files will be maintained inside
+this directory.
 
-```bash
-mkdir -p config
+There is no requirement to manually clone the original
+MOSIP Keycloak repository.
 
-mkdir -p backup
+The installation script handles it automatically.
 
-mkdir -p libs
+---
 
-mkdir -p target
+## 3. Configure Keycloak API Access
 
-mkdir -p manifests
+The installation script uses Keycloak Admin REST APIs
+to perform the following operations:
 
-mkdir -p reference
+- Download the existing User Profile JSON.
+- Back up the existing realm configuration.
+- Verify partner roles.
+- Modify User Profile JSON.
+- Duplicate the registration flow.
+- Add the MOSIP SPI execution.
+- Bind the new registration flow.
 
-mkdir -p src/main/java/info/mosip/keycloak/provider
+A temporary service account client is required to
+perform these operations.
 
-mkdir -p src/main/resources/META-INF/services
-```
+### 3.1 Create Keycloak Automation Client
 
-Verify the current directory:
+Execution location: Keycloak Admin Console.
 
-```bash
-pwd
+Login to the Keycloak Admin Console.
 
-ls -l
-```
-
-Expected directory structure:
+Select the realm:
 
 ```text
-keycloak26-pmp-registration/
-├── backup/
-├── config/
-├── libs/
-├── manifests/
-├── reference/
-├── src/
-└── target/
+mosip
 ```
-
-All files generated in the following sections will be maintained
-inside this project directory.
-
-## 6. Configure Keycloak User Profile
-
-By default, Keycloak 26 provides standard registration attributes
-such as username, email, first name and last name.
-
-MOSIP PMP requires additional registration attributes.
-
-| Attribute | Display Name | Input Type |
-|---|---|---|
-| organizationName | Organization Name | Text |
-| partnerType | Partner Type | Dropdown |
-| address | Address | Text |
-| phoneNumber | Phone Number | Text |
-| langCode | Language | Dropdown |
-
-### 6.1. Back Up Existing User Profile JSON
-
-**Execution location:** Keycloak Admin Console
-
-Open:
-
-```text
-https://<keycloak-host>/auth/admin/
-```
-
-Select the `mosip` realm.
 
 Navigate to:
 
 ```text
-Realm settings → User profile → JSON editor
+Clients → Create client
 ```
 
-Copy the complete existing JSON configuration.
+Enter the following details:
 
-Do not modify the JSON at this stage.
+| Field | Value |
+|---|---|
+| Client type | OpenID Connect |
+| Client ID | mosip-registration-deployer |
+| Name | MOSIP Registration Deployer |
 
-### 6.2. Save the Existing JSON on the Workstation
+Click Next.
 
-**Execution location:** Workstation
+Configure:
 
-**Working directory:** ~/keycloak26-pmp-registration
+| Setting | Value |
+|---|---|
+| Client authentication | ON |
+| Authorization | OFF |
+| Standard flow | OFF |
+| Direct access grants | OFF |
+| Service accounts roles | ON |
+
+Complete the client creation and click Save.
+
+### 3.2 Assign Required Permissions
+
+Open the newly created client:
+
+```text
+Clients
+  → mosip-registration-deployer
+  → Service account roles
+```
+
+Click:
+
+```text
+Assign role
+```
+
+In the role selection window:
+
+1. Select Filter by clients.
+2. Search for realm-management.
+3. Select the manage-realm role.
+4. Select the view-clients role.
+5. Click Assign.
+
+The assigned roles should include:
+
+```text
+realm-management    manage-realm
+realm-management    view-clients
+```
+
+### Why These Permissions Are Required
+
+| Permission | Purpose |
+|---|---|
+| manage-realm | Read and modify User Profile and authentication flows |
+| view-clients | Verify the existing PMP client |
+
+These are administrative permissions, not MOSIP
+partner roles.
+
+Do not assign AUTH_PARTNER, FTM_PROVIDER or other
+partner roles to this automation client.
+
+The permissions above are the proposed baseline for
+the installer. Fine-grained administrative policies
+may affect access in the target environment.
+
+If an API returns HTTP 403, verify the applicable
+permissions with the Keycloak administrator.
+
+Do not assign realm-admin simply to bypass the error.
+
+### 3.3 Obtain Client Secret
+
+Navigate to:
+
+```text
+Clients
+  → mosip-registration-deployer
+  → Credentials
+```
+
+Copy the Client secret.
+
+The installation script will request this secret
+during execution.
+
+Do not save the secret in README.md, environment.env
+or GitHub.
+
+### 3.4 Verify Existing Registration Policy
+
+Navigate to:
+
+```text
+Realm settings → Login
+```
+
+Verify that User registration is enabled according
+to the approved MOSIP registration policy.
+
+The installer will not automatically enable public
+self-registration.
+
+Ensure the configured partner roles already exist
+in the MOSIP realm.
+
+> The automation client has administrative access.
+> Disable it or revoke its credentials after completing
+> installation and verification.
+
+---
+
+## 4. Configure Environment Details
+
+Execution location: Ubuntu WSL terminal.
 
 ```bash
-cd ~/keycloak26-pmp-registration
+cd ~/mosip-keycloak26-registration
 ```
 
-Create the backup file:
+Create the environment configuration file:
 
 ```bash
-nano backup/user-profile-original.json
+cat > environment.env <<'EOF'
+KUBE_CONTEXT=replace-with-your-context
+
+KEYCLOAK_NAMESPACE=keycloak26
+KEYCLOAK_STATEFULSET=keycloak
+KEYCLOAK_CONTAINER=keycloak
+KEYCLOAK_VERSION=26.7.4
+
+KEYCLOAK_URL=https://iam.example.org/auth
+KEYCLOAK_REALM=mosip
+
+PMP_CLIENT_ID=mosip-pms-client
+ADMIN_CLIENT_ID=mosip-registration-deployer
+
+PMP_URL=https://pmp.example.org
+
+ALLOWED_PARTNER_ROLES=AUTH_PARTNER,CREDENTIAL_PARTNER,DEVICE_PROVIDER,FTM_PROVIDER,ABIS_PARTNER,SDK_PARTNER
+
+LANG_CODES=eng
+
+REGISTRATION_FLOW=mosip-registration
+EOF
 ```
 
-Paste the complete JSON copied from the Keycloak Admin Console.
+Edit the file:
 
-Save the file using:
+```bash
+nano environment.env
+```
+
+Update the environment-specific values.
+
+### Environment Configuration Reference
+
+| Variable | Description |
+|---|---|
+| KUBE_CONTEXT | Target Kubernetes context |
+| KEYCLOAK_NAMESPACE | Keycloak namespace |
+| KEYCLOAK_STATEFULSET | Keycloak StatefulSet name |
+| KEYCLOAK_CONTAINER | Keycloak container name |
+| KEYCLOAK_VERSION | Target Keycloak version |
+| KEYCLOAK_URL | External Keycloak URL including /auth |
+| KEYCLOAK_REALM | MOSIP realm name |
+| PMP_CLIENT_ID | Existing PMP client ID |
+| ADMIN_CLIENT_ID | Temporary automation client |
+| PMP_URL | Partner Management Portal URL |
+| ALLOWED_PARTNER_ROLES | Approved partner roles |
+| LANG_CODES | Supported MOSIP language codes |
+| REGISTRATION_FLOW | New registration flow name |
+
+Identify the Kubernetes context using:
+
+```bash
+kubectl config current-context
+```
+
+Identify the container name using:
+
+```bash
+kubectl get sts keycloak -n keycloak26 \
+-o jsonpath='{.spec.template.spec.containers[*].name}'
+
+echo
+```
+
+### Example Configuration
+
+```bash
+KEYCLOAK_NAMESPACE=keycloak26
+KEYCLOAK_STATEFULSET=keycloak
+KEYCLOAK_CONTAINER=keycloak
+
+KEYCLOAK_URL=https://iam.dst-stage.mosip.net/auth
+KEYCLOAK_REALM=mosip
+
+PMP_CLIENT_ID=mosip-pms-client
+
+PMP_URL=https://pmp.dst-stage.mosip.net
+```
+
+### Partner Type Configuration
+
+The installer generates the partner type dropdown
+from ALLOWED_PARTNER_ROLES.
+
+For example:
+
+```bash
+ALLOWED_PARTNER_ROLES=AUTH_PARTNER,CREDENTIAL_PARTNER,DEVICE_PROVIDER,FTM_PROVIDER,ABIS_PARTNER,SDK_PARTNER
+```
+
+When FTM Provider is selected, the SPI assigns:
+
+```text
+FTM_PROVIDER
+```
+
+When Authentication Partner is selected, the SPI assigns:
+
+```text
+AUTH_PARTNER
+```
+
+The same mechanism applies to the remaining approved
+partner types.
+
+Review all six roles before enabling them.
+
+ABIS and SDK partner onboarding may require additional
+administrative approval depending on the PMS version.
+
+Save and exit nano:
 
 ```text
 Ctrl + O
@@ -249,594 +446,1684 @@ Enter
 Ctrl + X
 ```
 
-Validate the JSON syntax:
+---
+
+## 5. Create Common API Helper Script
+
+Execution location: Ubuntu WSL terminal.
 
 ```bash
-python3 -m json.tool \
-  backup/user-profile-original.json \
-  > /dev/null \
-  && echo "Original JSON is valid"
+cd ~/mosip-keycloak26-registration
 ```
 
-Expected output:
+The installer and revert script use the same Keycloak
+Admin REST API helper.
 
-```text
-Original JSON is valid
-```
-
-Verify the existing attributes:
+Create common.sh:
 
 ```bash
-jq -r '.attributes[].name' \
-  backup/user-profile-original.json
+cat > common.sh <<'BASH'
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+umask 077
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+source environment.env
+
+K=(
+    kubectl
+    --context "$KUBE_CONTEXT"
+    -n "$KEYCLOAK_NAMESPACE"
+)
+
+API="$KEYCLOAK_URL/admin/realms/$KEYCLOAK_REALM"
+
+if [[ "$(kubectl config current-context)" != "$KUBE_CONTEXT" ]]; then
+
+    echo "ERROR: Kubernetes context mismatch"
+
+    exit 1
+
+fi
+
+read -rsp "Enter Keycloak deployment client secret: " SECRET
+
+echo
+
+trap 'unset SECRET TOKEN' EXIT
+
+enc() {
+
+    jq -rn --arg value "$1" '$value | @uri'
+
+}
+
+api() {
+
+    local method="$1"
+
+    local path="$2"
+
+    shift 2
+
+    TOKEN=$(printf '%s' "$SECRET" | curl -fsS \
+        --max-time 30 \
+        "$KEYCLOAK_URL/realms/$KEYCLOAK_REALM/protocol/openid-connect/token" \
+        --data-urlencode "grant_type=client_credentials" \
+        --data-urlencode "client_id=$ADMIN_CLIENT_ID" \
+        --data-urlencode client_secret@- \
+        | jq -er '.access_token')
+
+    printf 'Authorization: Bearer %s\n' "$TOKEN" \
+        | curl -fsS \
+        --max-time 60 \
+        -X "$method" \
+        -H @- \
+        -H "Content-Type: application/json" \
+        "$@" \
+        "$API$path"
+
+}
+BASH
 ```
 
-Example output:
+This script obtains a fresh access token whenever
+an Admin REST API operation is performed.
 
-```text
-username
-email
-firstName
-lastName
-```
+Do not execute common.sh separately.
 
-Additional existing attributes may also be present.
+It is automatically loaded by install.sh and revert.sh.
 
-Verify that the JSON contains an attributes array:
+---
+
+## 6. Create End-to-End Installation Script
+
+Execution location: Ubuntu WSL terminal.
 
 ```bash
-jq -e '
-  type == "object" and
-  (.attributes | type == "array")
-' backup/user-profile-original.json
+cd ~/mosip-keycloak26-registration
 ```
 
-Expected output:
+### 6.1 What install.sh Performs
 
-```text
-true
-```
+| Stage | Operation |
+|---|---|
+| 1 | Validate environment |
+| 2 | Clone original MOSIP repository |
+| 3 | Generate Java SPI source |
+| 4 | Generate Maven configuration |
+| 5 | Back up existing Keycloak configuration |
+| 6 | Generate modified User Profile JSON |
+| 7 | Build SPI JAR |
+| 8 | Deploy SPI using ConfigMap |
+| 9 | Configure registration flow |
+| 10 | Apply User Profile JSON |
+| 11 | Verify installation |
 
-> **Important:** Do not continue if the JSON validation fails.
-> Copy the complete original JSON again and validate it.
+There is no requirement to manually create Java
+source files or pom.xml.
 
-### 6.3. Create Additional MOSIP Attributes JSON
+The following script creates them automatically.
 
-**Execution location:** Workstation
+### 6.2 Create install.sh
 
-**Working directory:** ~/keycloak26-pmp-registration
+Copy and execute the complete command below.
 
 ```bash
-cd ~/keycloak26-pmp-registration
-```
+cat > install.sh <<'INSTALL'
+#!/usr/bin/env bash
 
-Create a separate JSON file containing only the required
-MOSIP-specific attributes.
+set -Eeuo pipefail
 
-```bash
-cat > config/mosip-registration-attributes.json <<'EOF'
-[
-  {
-    "name": "organizationName",
-    "displayName": "Organization Name",
-    "validations": {
-      "length": {
-        "min": 1,
-        "max": 255
-      }
-    },
-    "annotations": {},
-    "required": {
-      "roles": ["user"]
-    },
-    "permissions": {
-      "view": ["admin", "user"],
-      "edit": ["admin", "user"]
-    },
-    "multivalued": false
-  },
-  {
-    "name": "partnerType",
-    "displayName": "Partner Type",
-    "validations": {
-      "options": {
-        "options": [
-          "DEVICE_PROVIDER",
-          "FTM_PROVIDER",
-          "AUTH_PARTNER",
-          "CREDENTIAL_PARTNER",
-          "ABIS_PARTNER",
-          "SDK_PARTNER"
-        ]
-      }
-    },
-    "annotations": {
-      "inputType": "select",
-      "inputOptionLabels": {
-        "DEVICE_PROVIDER": "Device Provider",
-        "FTM_PROVIDER": "FTM Provider",
-        "AUTH_PARTNER": "Authentication Partner",
-        "CREDENTIAL_PARTNER": "Credential Partner or ISP",
-        "ABIS_PARTNER": "ABIS Partner",
-        "SDK_PARTNER": "SDK Partner"
-      }
-    },
-    "required": {
-      "roles": ["user"]
-    },
-    "permissions": {
-      "view": ["admin", "user"],
-      "edit": ["admin", "user"]
-    },
-    "multivalued": false
-  },
-  {
-    "name": "address",
-    "displayName": "Address",
-    "validations": {
-      "length": {
-        "min": 1,
-        "max": 500
-      }
-    },
-    "annotations": {},
-    "required": {
-      "roles": ["user"]
-    },
-    "permissions": {
-      "view": ["admin", "user"],
-      "edit": ["admin", "user"]
-    },
-    "multivalued": false
-  },
-  {
-    "name": "phoneNumber",
-    "displayName": "Phone Number",
-    "validations": {
-      "length": {
-        "min": 1,
-        "max": 20
-      }
-    },
-    "annotations": {},
-    "required": {
-      "roles": ["user"]
-    },
-    "permissions": {
-      "view": ["admin", "user"],
-      "edit": ["admin", "user"]
-    },
-    "multivalued": false
-  },
-  {
-    "name": "langCode",
-    "displayName": "Language",
-    "validations": {
-      "options": {
-        "options": [
-          "eng",
-          "ara",
-          "fra"
-        ]
-      }
-    },
-    "annotations": {
-      "inputType": "select",
-      "inputOptionLabels": {
-        "eng": "English",
-        "ara": "Arabic",
-        "fra": "French"
-      }
-    },
-    "required": {
-      "roles": ["user"]
-    },
-    "permissions": {
-      "view": ["admin", "user"],
-      "edit": ["admin", "user"]
-    },
-    "multivalued": false
-  }
-]
-EOF
-```
+cd "$(dirname "$0")"
 
-> **Note:** This file contains only the five additional MOSIP
-> attributes. It is not the complete Keycloak User Profile JSON.
->
-> The language options, validation lengths and permissions are
-> reference settings. Verify them against the actual working
-> MOSIP environment before applying.
->
-> Mandatory User Profile attributes can affect other clients
-> and existing users in the same realm. Review whether the
-> attributes should be mandatory at realm level or enforced
-> specifically through the PMP registration SPI.
->
-> Review user-editable partnerType permissions before production
-> rollout to prevent inconsistencies between the stored partner
-> type and assigned realm role.
+source ./common.sh
 
-### 6.4. Validate Additional Attributes JSON
+trap 'echo "ERROR: Installation stopped at line $LINENO. Review the backup and run revert.sh if changes were applied."' ERR
 
-**Execution location:** Workstation
+echo "=========================================="
+echo "MOSIP Keycloak 26 Registration Installer"
+echo "=========================================="
 
-**Working directory:** ~/keycloak26-pmp-registration
+# -----------------------------------------
+# Stage 1: Prepare directories
+# -----------------------------------------
 
-```bash
-cd ~/keycloak26-pmp-registration
-```
+mkdir -p \
+    backup \
+    release \
+    project/src/main/java/info/mosip/keycloak/provider \
+    project/src/main/resources/META-INF/services
 
-```bash
-python3 -m json.tool \
-  config/mosip-registration-attributes.json \
-  > /dev/null \
-  && echo "MOSIP attributes JSON is valid"
-```
+if [[ -f backup/active-installation ]]; then
 
-Verify the attribute names:
+    echo "Existing installation or incomplete deployment detected."
 
-```bash
-jq -r '.[].name' \
-  config/mosip-registration-attributes.json
-```
+    echo "Review the existing installation before continuing."
 
-Expected output:
+    exit 1
 
-```text
-organizationName
-partnerType
-address
-phoneNumber
-langCode
-```
+fi
 
-### 6.5. Check for Existing MOSIP Attributes
+B=$(mktemp -d "$PWD/backup/install.XXXXXX")
 
-Before merging, check whether any MOSIP attributes already
-exist in the original User Profile.
+echo "Backup directory: $B"
 
-```bash
-cd ~/keycloak26-pmp-registration
-```
+# -----------------------------------------
+# Stage 2: Validate target environment
+# -----------------------------------------
 
-```bash
-jq --slurpfile extra config/mosip-registration-attributes.json '
-  .attributes[]
-  | select(
-      .name as $name
-      | any($extra[0][]; .name == $name)
+echo "[1/10] Validating target environment"
+
+"${K[@]}" get sts "$KEYCLOAK_STATEFULSET" \
+    -o json > "$B/statefulset.json"
+
+jq -e \
+    --arg c "$KEYCLOAK_CONTAINER" \
+    --arg v "$KEYCLOAK_VERSION" '
+    .spec.replicas > 0
+    and
+    (.spec.updateStrategy.type // "RollingUpdate")
+        == "RollingUpdate"
+    and
+    (.spec.updateStrategy.rollingUpdate.partition // 0)
+        == 0
+    and
+    any(
+        .spec.template.spec.containers[];
+        .name == $c
+        and (.image | endswith(":" + $v))
+        and (
+            ((.command // []) + (.args // []))
+            | all(contains("--optimized") | not)
+        )
     )
-' backup/user-profile-original.json
+' "$B/statefulset.json" >/dev/null
+
+jq -e '
+    all(
+        .spec.template.spec.volumes[]?;
+        .name != "mosip-keycloak26-spi"
+    )
+' "$B/statefulset.json" >/dev/null
+
+"${K[@]}" rollout status \
+    sts/"$KEYCLOAK_STATEFULSET" \
+    --timeout=120s
+
+curl -fsS \
+"$KEYCLOAK_URL/realms/$KEYCLOAK_REALM/.well-known/openid-configuration" \
+| jq -e \
+    --arg issuer "$KEYCLOAK_URL/realms/$KEYCLOAK_REALM" \
+    '.issuer == $issuer' >/dev/null
+
+# -----------------------------------------
+# Stage 3: Clone original MOSIP repository
+# -----------------------------------------
+
+echo "[2/10] Preparing original MOSIP source"
+
+if [[ ! -d legacy-keycloak ]]; then
+
+    git clone \
+        --branch v1.2.0.1 \
+        --single-branch \
+        https://github.com/mosip/keycloak.git \
+        legacy-keycloak
+
+fi
+
+[[ "$(git -C legacy-keycloak describe --tags --exact-match)" == "v1.2.0.1" ]]
+
+git -C legacy-keycloak rev-parse HEAD \
+    > "$B/legacy-commit.txt"
+
+LEGACY_JAR=legacy-keycloak/keycloak-artemis/standalone/deployments/spi-keycloak.jar
+
+test -s "$LEGACY_JAR"
+
+javap \
+    -classpath "$LEGACY_JAR" \
+    -p -c \
+    info.mosip.keycloak.provider.CustomRegistrationProfile \
+    > "$B/original-spi.txt"
+
+# -----------------------------------------
+# Stage 4: Back up Keycloak configuration
+# -----------------------------------------
+
+echo "[3/10] Backing up Keycloak configuration"
+
+api GET "" > "$B/realm-original.json"
+
+api GET /users/profile \
+    > "$B/user-profile-original.json"
+
+api GET /authentication/flows \
+    > "$B/flows-original.json"
+
+OLD_FLOW=$(jq -er '.registrationFlow' \
+    "$B/realm-original.json")
+
+printf '%s\n' "$OLD_FLOW" \
+    > "$B/original-flow.txt"
+
+api GET \
+"/authentication/flows/$(enc "$OLD_FLOW")/executions" \
+    > "$B/original-executions.json"
+
+cp environment.env "$B/environment-original.env"
+
+jq -e '.registrationAllowed == true' \
+    "$B/realm-original.json" >/dev/null
+
+jq -e \
+    --arg flow "$REGISTRATION_FLOW" '
+    all(.[]; .alias != $flow)
+' "$B/flows-original.json" >/dev/null
+
+api GET "/clients?clientId=$(enc "$PMP_CLIENT_ID")" \
+    | jq -e --arg client "$PMP_CLIENT_ID" '
+        [
+            .[]
+            | select(.clientId == $client and .enabled)
+        ] | length == 1
+    ' >/dev/null
+
+# Verify approved partner roles
+
+IFS=',' read -ra ROLES <<< "$ALLOWED_PARTNER_ROLES"
+
+for ROLE in "${ROLES[@]}"; do
+
+    case "$ROLE" in
+
+        AUTH_PARTNER|CREDENTIAL_PARTNER|DEVICE_PROVIDER|FTM_PROVIDER|ABIS_PARTNER|SDK_PARTNER)
+            ;;
+
+        *)
+            echo "Unsupported partner role: $ROLE"
+            exit 1
+            ;;
+
+    esac
+
+    api GET "/roles/$(enc "$ROLE")" \
+        | jq -e '.composite == false' >/dev/null
+
+    echo "Role verified: $ROLE"
+
+done
+
+# -----------------------------------------
+# Stage 5: Generate Java SPI source
+# -----------------------------------------
+
+echo "[4/10] Generating Java SPI source"
+
+cat > project/src/main/java/info/mosip/keycloak/provider/CustomRegistrationProfile.java <<'JAVA'
+package info.mosip.keycloak.provider;
+
+import java.util.*;
+import jakarta.ws.rs.core.MultivaluedMap;
+
+import org.keycloak.Config;
+import org.keycloak.authentication.*;
+import org.keycloak.forms.login.LoginFormsProvider;
+import org.keycloak.models.*;
+import org.keycloak.models.utils.FormMessage;
+import org.keycloak.provider.ProviderConfigProperty;
+
+public class CustomRegistrationProfile
+        implements FormAction, FormActionFactory {
+
+    private static final Set<String> SUPPORTED =
+        Set.of(
+            "AUTH_PARTNER",
+            "CREDENTIAL_PARTNER",
+            "DEVICE_PROVIDER",
+            "FTM_PROVIDER",
+            "ABIS_PARTNER",
+            "SDK_PARTNER"
+        );
+
+    private boolean applies(FormContext c) {
+
+        return Objects.equals(
+            System.getenv("MOSIP_REALM"),
+            c.getRealm().getName()
+        ) &&
+        Objects.equals(
+            System.getenv("MOSIP_PMP_CLIENT_ID"),
+            c.getAuthenticationSession()
+             .getClient()
+             .getClientId()
+        );
+    }
+
+    private boolean allowed(FormContext c, String role) {
+
+        return role != null
+            && SUPPORTED.contains(role)
+            && Arrays.asList(
+                System.getenv().getOrDefault(
+                    "MOSIP_ALLOWED_PARTNER_ROLES", ""
+                ).split(",")
+            ).contains(role)
+            && c.getRealm().getRole(role) != null
+            && !c.getRealm().getRole(role).isComposite();
+    }
+
+    @Override
+    public void validate(ValidationContext c) {
+
+        if (!applies(c)) {
+
+            c.success();
+            return;
+        }
+
+        MultivaluedMap<String, String> f =
+            c.getHttpRequest()
+             .getDecodedFormParameters();
+
+        List<FormMessage> errors = new ArrayList<>();
+
+        for (String field : List.of(
+            "organizationName",
+            "partnerType",
+            "address",
+            "phoneNumber",
+            "langCode")) {
+
+            if (f.getFirst(field) == null ||
+                f.getFirst(field).isBlank()) {
+
+                errors.add(
+                    new FormMessage(field, "Required field")
+                );
+            }
+        }
+
+        if (!allowed(c, f.getFirst("partnerType"))) {
+
+            errors.add(
+                new FormMessage(
+                    "partnerType",
+                    "Invalid partner type"
+                )
+            );
+        }
+
+        if (!errors.isEmpty()) {
+
+            c.error("invalid_registration");
+            c.validationError(f, errors);
+
+            return;
+        }
+
+        c.success();
+    }
+
+    @Override
+    public void success(FormContext c) {
+
+        if (!applies(c)) {
+            return;
+        }
+
+        UserModel u = c.getUser();
+
+        String role = u == null
+            ? null
+            : u.getFirstAttribute("partnerType");
+
+        if (!allowed(c, role) ||
+            !Objects.equals(
+                role,
+                c.getHttpRequest()
+                 .getDecodedFormParameters()
+                 .getFirst("partnerType")
+            )) {
+
+            throw new IllegalStateException(
+                "Invalid MOSIP partner registration role"
+            );
+        }
+
+        u.grantRole(c.getRealm().getRole(role));
+    }
+
+    @Override
+    public String getId() {
+
+        return "mosip-partner-role-assignment";
+    }
+
+    @Override
+    public String getDisplayType() {
+
+        return "MOSIP Partner Role Assignment";
+    }
+
+    @Override
+    public String getHelpText() {
+
+        return "Assigns approved MOSIP partner roles";
+    }
+
+    @Override
+    public String getReferenceCategory() {
+
+        return null;
+    }
+
+    @Override
+    public boolean isConfigurable() {
+
+        return false;
+    }
+
+    @Override
+    public boolean isUserSetupAllowed() {
+
+        return false;
+    }
+
+    @Override
+    public AuthenticationExecutionModel.Requirement[]
+        getRequirementChoices() {
+
+        return new AuthenticationExecutionModel.Requirement[] {
+            AuthenticationExecutionModel.Requirement.REQUIRED,
+            AuthenticationExecutionModel.Requirement.DISABLED
+        };
+    }
+
+    @Override
+    public List<ProviderConfigProperty>
+        getConfigProperties() {
+
+        return List.of();
+    }
+
+    @Override
+    public FormAction create(KeycloakSession s) {
+
+        return new CustomRegistrationProfile();
+    }
+
+    @Override
+    public void buildPage(
+        FormContext c,
+        LoginFormsProvider f) {
+    }
+
+    @Override
+    public boolean requiresUser() {
+
+        return false;
+    }
+
+    @Override
+    public boolean configuredFor(
+        KeycloakSession s,
+        RealmModel r,
+        UserModel u) {
+
+        return true;
+    }
+
+    @Override
+    public void setRequiredActions(
+        KeycloakSession s,
+        RealmModel r,
+        UserModel u) {
+    }
+
+    @Override
+    public void init(Config.Scope c) {
+    }
+
+    @Override
+    public void postInit(KeycloakSessionFactory f) {
+    }
+
+    @Override
+    public void close() {
+    }
+}
+JAVA
+
+# Register the provider
+
+cat > project/src/main/resources/META-INF/services/org.keycloak.authentication.FormActionFactory <<'EOF'
+info.mosip.keycloak.provider.CustomRegistrationProfile
+EOF
+
+# -----------------------------------------
+# Stage 6: Generate Maven configuration
+# -----------------------------------------
+
+cat > project/pom.xml <<'XML'
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>io.mosip.keycloak</groupId>
+    <artifactId>mosip-keycloak-registration-spi</artifactId>
+    <version>1.0.0</version>
+    <packaging>jar</packaging>
+
+    <properties>
+        <keycloak.version>26.7.4</keycloak.version>
+        <maven.compiler.release>21</maven.compiler.release>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    </properties>
+
+    <dependencies>
+
+        <dependency>
+            <groupId>org.keycloak</groupId>
+            <artifactId>keycloak-core</artifactId>
+            <version>${keycloak.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.keycloak</groupId>
+            <artifactId>keycloak-server-spi</artifactId>
+            <version>${keycloak.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.keycloak</groupId>
+            <artifactId>keycloak-server-spi-private</artifactId>
+            <version>${keycloak.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>org.keycloak</groupId>
+            <artifactId>keycloak-services</artifactId>
+            <version>${keycloak.version}</version>
+            <scope>provided</scope>
+        </dependency>
+
+        <dependency>
+            <groupId>jakarta.ws.rs</groupId>
+            <artifactId>jakarta.ws.rs-api</artifactId>
+            <version>3.1.0</version>
+            <scope>provided</scope>
+        </dependency>
+
+    </dependencies>
+
+    <build>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.13.0</version>
+                <configuration>
+                    <release>21</release>
+                </configuration>
+            </plugin>
+        </plugins>
+    </build>
+
+</project>
+XML
+
+# -----------------------------------------
+# Stage 7: Modify User Profile JSON
+# -----------------------------------------
+
+echo "[5/10] Generating modified User Profile JSON"
+
+python3 - \
+    "$B/user-profile-original.json" \
+    "$B/user-profile-modified.json" \
+    "$ALLOWED_PARTNER_ROLES" \
+    "$LANG_CODES" <<'PY'
+
+import json
+import sys
+
+original_file = sys.argv[1]
+modified_file = sys.argv[2]
+
+roles = sys.argv[3].split(',')
+languages = sys.argv[4].split(',')
+
+assert roles and all(roles)
+assert len(roles) == len(set(roles))
+assert languages and all(languages)
+
+with open(original_file) as f:
+    profile = json.load(f)
+
+labels = {
+    "AUTH_PARTNER": "Authentication Partner",
+    "CREDENTIAL_PARTNER": "Credential Partner",
+    "DEVICE_PROVIDER": "Device Provider",
+    "FTM_PROVIDER": "FTM Provider",
+    "ABIS_PARTNER": "ABIS Partner",
+    "SDK_PARTNER": "SDK Partner",
+    "eng": "English"
+}
+
+fields = [
+    ("organizationName", "Organization Name", 255, None),
+    ("partnerType", "Partner Type", None, roles),
+    ("address", "Address", 500, None),
+    ("phoneNumber", "Phone Number", 20, None),
+    ("langCode", "Language", None, languages)
+]
+
+attributes = profile["attributes"]
+
+existing_names = [a["name"] for a in attributes]
+
+assert len(existing_names) == len(set(existing_names))
+
+for name, label, max_length, options in fields:
+
+    attribute = {
+        "name": name,
+        "displayName": label,
+        "validations": {},
+        "annotations": {},
+        "permissions": {
+            "view": ["admin", "user"],
+            "edit": ["admin", "user"]
+        },
+        "multivalued": False
+    }
+
+    if options:
+
+        attribute["validations"] = {
+            "options": {
+                "options": options
+            }
+        }
+
+        attribute["annotations"] = {
+            "inputType": "select",
+            "inputOptionLabels": {
+                value: labels.get(value, value)
+                for value in options
+            }
+        }
+
+    else:
+
+        attribute["validations"] = {
+            "length": {
+                "min": 1,
+                "max": max_length
+            }
+        }
+
+    if name in existing_names:
+
+        existing = next(
+            a for a in attributes
+            if a["name"] == name
+        )
+
+        if existing != attribute:
+
+            raise SystemExit(
+                "Existing User Profile conflict: " + name
+            )
+
+    else:
+
+        attributes.append(attribute)
+
+        print("Added attribute:", name)
+
+with open(modified_file, "w") as f:
+
+    json.dump(profile, f, indent=2)
+
+print("Modified User Profile JSON generated")
+
+PY
+
+python3 -m json.tool \
+    "$B/user-profile-modified.json" >/dev/null
+
+# -----------------------------------------
+# Stage 8: Build SPI JAR
+# -----------------------------------------
+
+echo "[6/10] Building SPI JAR using Maven"
+
+mvn -f project/pom.xml \
+    --batch-mode \
+    -Dkeycloak.version="$KEYCLOAK_VERSION" \
+    clean verify
+
+cp \
+    project/target/mosip-keycloak-registration-spi-1.0.0.jar \
+    release/mosip-keycloak26-spi.jar
+
+(
+    cd release
+
+    sha256sum mosip-keycloak26-spi.jar > SHA256SUMS
+
+    sha256sum -c SHA256SUMS
+)
+
+HASH=$(sha256sum release/mosip-keycloak26-spi.jar \
+    | awk '{print $1}')
+
+CM="mosip-spi-${HASH:0:16}"
+
+# Review before changing the environment
+
+echo "=========================================="
+echo "Target context: $KUBE_CONTEXT"
+echo "Target namespace: $KEYCLOAK_NAMESPACE"
+echo "Approved roles: $ALLOWED_PARTNER_ROLES"
+echo "Backup directory: $B"
+echo "=========================================="
+
+diff -u \
+    "$B/user-profile-original.json" \
+    "$B/user-profile-modified.json" \
+    || [[ $? == 1 ]]
+
+read -rp \
+"Confirm approved roles, database backups and maintenance window. Type DEPLOY: " CONFIRM
+
+[[ "$CONFIRM" == "DEPLOY" ]]
+
+# Confirm fresh ConfigMap
+
+[[ -z $("${K[@]}" get cm "$CM" \
+    --ignore-not-found -o name) ]]
+
+# Record installation before changing resources
+
+printf '%s\n' "$B" > backup/active-installation
+
+printf '%s\n' "$CM" > "$B/configmap-name"
+
+# -----------------------------------------
+# Stage 9: Deploy SPI into Keycloak
+# -----------------------------------------
+
+echo "[7/10] Deploying SPI into Keycloak"
+
+"${K[@]}" create configmap "$CM" \
+    --from-file=mosip-keycloak26-spi.jar=release/mosip-keycloak26-spi.jar
+
+touch "$B/configmap-created"
+
+PATCH=$(jq -n \
+    --arg cm "$CM" \
+    --arg container "$KEYCLOAK_CONTAINER" \
+    --arg realm "$KEYCLOAK_REALM" \
+    --arg client "$PMP_CLIENT_ID" \
+    --arg roles "$ALLOWED_PARTNER_ROLES" '
+{
+    spec: {
+        template: {
+            spec: {
+                volumes: [{
+                    name: "mosip-keycloak26-spi",
+                    configMap: {
+                        name: $cm
+                    }
+                }],
+                containers: [{
+                    name: $container,
+                    env: [
+                        {
+                            name: "MOSIP_REALM",
+                            value: $realm
+                        },
+                        {
+                            name: "MOSIP_PMP_CLIENT_ID",
+                            value: $client
+                        },
+                        {
+                            name: "MOSIP_ALLOWED_PARTNER_ROLES",
+                            value: $roles
+                        }
+                    ],
+                    volumeMounts: [{
+                        name: "mosip-keycloak26-spi",
+                        mountPath: "/opt/keycloak/providers/mosip-keycloak26-spi.jar",
+                        subPath: "mosip-keycloak26-spi.jar",
+                        readOnly: true
+                    }]
+                }]
+            }
+        }
+    }
+}')
+
+printf '%s\n' "$PATCH" > "$B/spi-patch.json"
+
+"${K[@]}" patch sts "$KEYCLOAK_STATEFULSET" \
+    --type=strategic \
+    -p "$PATCH" \
+    --dry-run=server \
+    -o name
+
+touch "$B/statefulset-change-attempted"
+
+"${K[@]}" patch sts "$KEYCLOAK_STATEFULSET" \
+    --type=strategic \
+    -p "$PATCH"
+
+"${K[@]}" rollout status \
+    sts/"$KEYCLOAK_STATEFULSET" \
+    --timeout=600s
+
+# Verify mounted JAR in all replicas
+
+START=$(jq -r '.spec.ordinals.start // 0' \
+    "$B/statefulset.json")
+
+REPLICAS=$(jq -r '.spec.replicas' \
+    "$B/statefulset.json")
+
+for ((i=START; i<START+REPLICAS; i++)); do
+
+    POD="${KEYCLOAK_STATEFULSET}-${i}"
+
+    POD_HASH=$("${K[@]}" exec "$POD" \
+        -c "$KEYCLOAK_CONTAINER" -- \
+        cat /opt/keycloak/providers/mosip-keycloak26-spi.jar \
+        | sha256sum | awk '{print $1}')
+
+    [[ "$HASH" == "$POD_HASH" ]]
+
+    echo "$POD SPI checksum verified"
+
+done
+
+# Verify provider discovery
+
+api GET /authentication/form-action-providers \
+    | jq -e '
+        any(.[]; .id == "mosip-partner-role-assignment")
+    ' >/dev/null
+
+# -----------------------------------------
+# Stage 10: Configure registration flow
+# -----------------------------------------
+
+echo "[8/10] Configuring registration flow"
+
+api POST \
+    "/authentication/flows/$(enc "$OLD_FLOW")/copy" \
+    --data "$(jq -n \
+        --arg flow "$REGISTRATION_FLOW" \
+        '{newName: $flow}')"
+
+touch "$B/flow-created"
+
+FLOW_PATH="/authentication/flows/$(enc "$REGISTRATION_FLOW")/executions"
+
+api GET "$FLOW_PATH" \
+    > "$B/registration-executions.json"
+
+# Automatically identify Registration Form
+
+FORM=$(python3 - "$B/registration-executions.json" <<'PY'
+
+import json
+import sys
+
+with open(sys.argv[1]) as f:
+    executions = json.load(f)
+
+candidates = []
+
+for i, execution in enumerate(executions):
+
+    if not execution.get("authenticationFlow"):
+        continue
+
+    level = execution["level"]
+
+    children = []
+
+    for child in executions[i + 1:]:
+
+        if child["level"] <= level:
+            break
+
+        if child["level"] == level + 1:
+            children.append(child)
+
+    required = {
+        child.get("providerId")
+        for child in children
+        if child.get("requirement") == "REQUIRED"
+    }
+
+    if {
+        "registration-user-creation",
+        "registration-profile-action",
+        "registration-password-action"
+    } <= required:
+
+        candidates.append(execution["alias"])
+
+if len(candidates) != 1:
+
+    raise SystemExit(
+        "Unable to identify a unique Registration Form"
+    )
+
+print(candidates[0])
+
+PY
+)
+
+FORM_PATH="/authentication/flows/$(enc "$FORM")/executions"
+
+api POST "$FORM_PATH/execution" \
+    --data '{"provider":"mosip-partner-role-assignment"}'
+
+api GET "$FORM_PATH" \
+    | jq -e '
+        [
+            .[]
+            | select(
+                .providerId == "mosip-partner-role-assignment"
+            )
+        ]
+        | if length == 1
+          then .[0] | .requirement = "REQUIRED"
+          else error("Unexpected provider count")
+          end
+    ' > "$B/spi-execution.json"
+
+api PUT "$FORM_PATH" \
+    --data-binary @"$B/spi-execution.json"
+
+api GET "$FORM_PATH" \
+    > "$B/registration-form-final.json"
+
+jq -e '
+    any(
+        .[];
+        .providerId == "mosip-partner-role-assignment"
+        and .requirement == "REQUIRED"
+    )
+' "$B/registration-form-final.json" >/dev/null
+
+jq '.[] | {
+    displayName,
+    providerId,
+    requirement,
+    index
+}' "$B/registration-form-final.json"
+
+read -rp \
+"Confirm native validation and security executions are preserved. Type BIND: " CONFIRM
+
+[[ "$CONFIRM" == "BIND" ]]
+
+# -----------------------------------------
+# Stage 11: Apply modified User Profile
+# -----------------------------------------
+
+echo "[9/10] Applying modified User Profile JSON"
+
+api GET /users/profile \
+    > "$B/user-profile-current.json"
+
+diff -q \
+    <(jq -S . "$B/user-profile-original.json") \
+    <(jq -S . "$B/user-profile-current.json")
+
+[[ "$(api GET "" | jq -r '.registrationFlow')" == "$OLD_FLOW" ]]
+
+touch "$B/profile-change-attempted"
+
+api PUT /users/profile \
+    --data-binary @"$B/user-profile-modified.json"
+
+api GET /users/profile \
+    > "$B/user-profile-applied.json"
+
+jq -e \
+    --slurpfile expected "$B/user-profile-modified.json" '
+    .attributes as $actual
+    |
+    all(
+        $expected[0].attributes[];
+        . as $attribute
+        | any($actual[]; . == $attribute)
+    )
+' "$B/user-profile-applied.json" >/dev/null
+
+# Bind new registration flow
+
+touch "$B/flow-binding-attempted"
+
+api PUT "" \
+    --data "$(jq -n \
+        --arg flow "$REGISTRATION_FLOW" \
+        '{registrationFlow: $flow}')"
+
+# -----------------------------------------
+# Stage 12: Final technical verification
+# -----------------------------------------
+
+echo "[10/10] Verifying installation"
+
+api GET "" \
+    | jq -e \
+        --arg flow "$REGISTRATION_FLOW" '
+        .registrationFlow == $flow
+    ' >/dev/null
+
+"${K[@]}" rollout status \
+    sts/"$KEYCLOAK_STATEFULSET" \
+    --timeout=120s
+
+touch "$B/installation-completed"
+
+echo "=========================================="
+echo "MOSIP SPI TECHNICAL INSTALLATION PASSED"
+echo "=========================================="
+echo "SPI build                : PASSED"
+echo "Configuration backup     : PASSED"
+echo "Keycloak deployment      : PASSED"
+echo "SPI checksum             : PASSED"
+echo "User Profile             : PASSED"
+echo "Registration flow        : PASSED"
+echo "=========================================="
+echo "Backup directory: $B"
+echo "PMP URL: $PMP_URL"
+echo "Complete functional registration testing."
+echo "=========================================="
+
+INSTALL
 ```
 
-If no output is returned, the additional attributes do not
-already exist.
+---
 
-If any attributes are returned, review their existing
-configuration before proceeding.
+## 7. Create Revert Script
 
-The merge command in the next section preserves existing
-attributes instead of creating duplicate entries.
+The revert script restores the Keycloak configuration
+that existed before installing the custom SPI.
 
-### 6.6. Merge Original JSON and Additional Attributes
+It uses the backups generated by install.sh.
 
-**Execution location:** Workstation
+### 7.1 What Gets Restored
 
-**Working directory:** ~/keycloak26-pmp-registration
+| Component | Revert Operation |
+|---|---|
+| Registration flow | Restore original flow binding |
+| User Profile JSON | Restore original JSON |
+| Keycloak StatefulSet | Restore original pod template |
+| SPI ConfigMap | Remove newly created ConfigMap |
+| Custom registration flow | Remove newly created flow |
+
+The revert script does not delete existing users,
+partner roles or PMS database records.
+
+It restores the previous Keycloak 26 configuration.
+
+It does not downgrade Keycloak 26 to Keycloak 16.
+
+### 7.2 Create revert.sh
+
+Execution location: Ubuntu WSL terminal.
 
 ```bash
-cd ~/keycloak26-pmp-registration
+cd ~/mosip-keycloak26-registration
 ```
+
+```bash
+cat > revert.sh <<'REVERT'
+#!/usr/bin/env bash
+
+set -Eeuo pipefail
+
+cd "$(dirname "$0")"
+
+source ./common.sh
+
+echo "=========================================="
+echo "MOSIP SPI Revert Procedure"
+echo "=========================================="
+
+test -s backup/active-installation
+
+B=$(cat backup/active-installation)
+
+test -s "$B/statefulset.json"
+
+test -s "$B/user-profile-original.json"
+
+test -s "$B/original-flow.txt"
+
+cmp -s environment.env "$B/environment-original.env" || {
+
+    echo "ERROR: Environment configuration changed."
+
+    echo "Review the original environment before reverting."
+
+    exit 1
+
+}
+
+OLD_FLOW=$(cat "$B/original-flow.txt")
+
+CM=$(cat "$B/configmap-name")
+
+echo "Target context: $KUBE_CONTEXT"
+
+echo "Target namespace: $KEYCLOAK_NAMESPACE"
+
+echo "Backup directory: $B"
+
+echo "Original registration flow: $OLD_FLOW"
+
+echo "SPI ConfigMap: $CM"
+
+read -rp \
+"Confirm no unrelated configuration changes. Type REVERT: " CONFIRM
+
+[[ "$CONFIRM" == "REVERT" ]]
+
+# Restore original registration flow and User Profile
+# before removing the SPI provider.
+
+if [[ -f "$B/flow-binding-attempted" ]]; then
+
+    echo "Restoring original registration flow"
+
+    api PUT "" \
+        --data "$(jq -n \
+            --arg flow "$OLD_FLOW" \
+            '{registrationFlow: $flow}')"
+
+fi
+
+if [[ -f "$B/profile-change-attempted" ]]; then
+
+    echo "Restoring original User Profile JSON"
+
+    api PUT /users/profile \
+        --data-binary @"$B/user-profile-original.json"
+
+fi
+
+# Delete the copied registration flow
+
+if [[ -f "$B/flow-created" ]]; then
+
+    FLOW_ID=$(api GET /authentication/flows \
+        | jq -r \
+            --arg flow "$REGISTRATION_FLOW" '
+            .[]
+            | select(.alias == $flow)
+            | .id
+        ')
+
+    if [[ -n "$FLOW_ID" ]]; then
+
+        api DELETE "/authentication/flows/$FLOW_ID"
+
+    fi
+
+fi
+
+# Restore original StatefulSet
+
+if [[ -f "$B/statefulset-change-attempted" ]]; then
+
+    echo "Restoring original StatefulSet"
+
+    jq '[
+        {
+            op: "replace",
+            path: "/spec/template",
+            value: .spec.template
+        }
+    ]' "$B/statefulset.json" \
+        > "$B/restore-statefulset.json"
+
+    "${K[@]}" patch sts "$KEYCLOAK_STATEFULSET" \
+        --type=json \
+        --patch-file "$B/restore-statefulset.json"
+
+    "${K[@]}" rollout status \
+        sts/"$KEYCLOAK_STATEFULSET" \
+        --timeout=600s
+
+fi
+
+# Verify the ConfigMap is no longer referenced
+
+"${K[@]}" get sts "$KEYCLOAK_STATEFULSET" -o json \
+    | jq -e --arg cm "$CM" '
+        all(
+            .spec.template.spec.volumes[]?;
+            (.configMap.name // "") != $cm
+        )
+    ' >/dev/null
+
+# Remove newly created ConfigMap
+
+if [[ -f "$B/configmap-created" ]]; then
+
+    "${K[@]}" delete configmap "$CM" \
+        --ignore-not-found
+
+fi
+
+# Verify original flow binding
+
+api GET "" \
+    | jq -e \
+        --arg flow "$OLD_FLOW" '
+        .registrationFlow == $flow
+    ' >/dev/null
+
+# Verify original User Profile
+
+api GET /users/profile \
+    > "$B/user-profile-restored.json"
+
+diff -q \
+    <(jq -S . "$B/user-profile-original.json") \
+    <(jq -S . "$B/user-profile-restored.json")
+
+# Verify Keycloak connectivity
+
+curl -fsS \
+"$KEYCLOAK_URL/realms/$KEYCLOAK_REALM/.well-known/openid-configuration" \
+| jq -e \
+    --arg issuer "$KEYCLOAK_URL/realms/$KEYCLOAK_REALM" '
+    .issuer == $issuer
+' >/dev/null
+
+touch "$B/revert-completed"
+
+rm -f backup/active-installation
+
+echo "=========================================="
+echo "REVERT COMPLETED SUCCESSFULLY"
+echo "=========================================="
+echo "Original registration flow : RESTORED"
+echo "Original User Profile      : RESTORED"
+echo "Original StatefulSet       : RESTORED"
+echo "SPI ConfigMap              : REMOVED"
+echo "Keycloak connectivity      : PASSED"
+echo "=========================================="
+
+REVERT
+```
+
+### 7.3 Important Revert Information
+
+If the Keycloak pod is unavailable, the Admin REST API
+may also be unavailable.
+
+In that situation, restore the original StatefulSet
+first using the following recovery commands:
+
+```bash
+cd ~/mosip-keycloak26-registration
+
+source environment.env
+
+B=$(cat backup/active-installation)
+```
+
+Generate the original StatefulSet template patch:
+
+```bash
+jq '[
+    {
+        op: "replace",
+        path: "/spec/template",
+        value: .spec.template
+    }
+]' "$B/statefulset.json" \
+> "$B/emergency-restore.json"
+```
+
+Review the patch and confirm no unrelated deployment
+changes have occurred.
+
+Restore the original StatefulSet:
+
+```bash
+kubectl --context "$KUBE_CONTEXT" \
+-n "$KEYCLOAK_NAMESPACE" \
+patch sts "$KEYCLOAK_STATEFULSET" \
+--type=json \
+--patch-file "$B/emergency-restore.json"
+```
+
+Wait for the rollout:
+
+```bash
+kubectl --context "$KUBE_CONTEXT" \
+-n "$KEYCLOAK_NAMESPACE" \
+rollout status sts/"$KEYCLOAK_STATEFULSET" \
+--timeout=600s
+```
+
+If a failed StatefulSet pod prevents rollback from
+progressing, inspect the pod and follow the approved
+Kubernetes StatefulSet recovery procedure.
+
+After Keycloak becomes available, execute revert.sh
+to complete the remaining restoration operations.
+
+---
+
+## 8. Execute Installation
+
+Execution location: Ubuntu WSL terminal.
+
+```bash
+cd ~/mosip-keycloak26-registration
+```
+
+### 8.1 Set Executable Permissions
+
+```bash
+chmod +x install.sh revert.sh common.sh
+```
+
+Validate script syntax:
+
+```bash
+for SCRIPT in common.sh install.sh revert.sh; do
+
+    bash -n "$SCRIPT" || exit 1
+
+done
+
+echo "Script syntax validation passed"
+```
+
+### 8.2 Verify Required Files
+
+```bash
+ls -lh
+```
+
+Expected files:
+
+```text
+common.sh
+environment.env
+install.sh
+revert.sh
+```
+
+These are the only files required before installation.
+
+The installer automatically generates the remaining
+files and directories.
+
+### 8.3 Execute Installation Script
+
+Before running the installer, ensure:
+
+- Keycloak and PMS database backups are available.
+- Keycloak uses supported non-optimized startup.
+- No other provider uses the same provider ID.
+- All configured partner roles are approved.
+- A maintenance window is available.
 
 Execute:
 
 ```bash
-jq --slurpfile extra config/mosip-registration-attributes.json '
-  (.attributes | map(.name)) as $existing
-  |
-  .attributes += (
-    $extra[0]
-    | map(
-        select(
-          .name as $name
-          | ($existing | index($name)) == null
-        )
-      )
-  )
-' backup/user-profile-original.json \
-  > config/user-profile-final.json
+./install.sh
 ```
 
-This command:
-
-- Preserves the complete original JSON.
-- Preserves existing attributes and their configurations.
-- Preserves existing groups and other top-level settings.
-- Adds only missing MOSIP attributes.
-- Avoids duplicate attribute names.
-- Automatically handles commas and brackets.
-
-> **Note:** If an existing MOSIP attribute has an incorrect
-> configuration, this command will preserve it. Review and
-> correct that attribute separately rather than creating a
-> duplicate.
-
-### 6.7. Understand the JSON Merge
-
-The original JSON structure may look like:
-
-```json
-{
-  "attributes": [
-    {
-      "name": "username"
-    },
-    {
-      "name": "email"
-    },
-    {
-      "name": "firstName"
-    },
-    {
-      "name": "lastName"
-    }
-  ],
-  "groups": []
-}
-```
-
-After merging, the structure will look like:
-
-```json
-{
-  "attributes": [
-    {
-      "name": "username"
-    },
-    {
-      "name": "email"
-    },
-    {
-      "name": "firstName"
-    },
-    {
-      "name": "lastName"
-    },
-    {
-      "name": "organizationName"
-    },
-    {
-      "name": "partnerType"
-    },
-    {
-      "name": "address"
-    },
-    {
-      "name": "phoneNumber"
-    },
-    {
-      "name": "langCode"
-    }
-  ],
-  "groups": []
-}
-```
-
-The above examples are simplified to explain the structure.
-
-Do not copy these simplified examples into Keycloak.
-
-The generated `config/user-profile-final.json` contains
-the complete attribute definitions and original configuration.
-
-### 6.8. Validate the Final JSON
-
-**Execution location:** Workstation
-
-**Working directory:** ~/keycloak26-pmp-registration
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-Validate JSON syntax:
-
-```bash
-python3 -m json.tool \
-  config/user-profile-final.json \
-  > /dev/null \
-  && echo "Final User Profile JSON is valid"
-```
-
-Verify all attribute names:
-
-```bash
-jq -r '.attributes[].name' \
-  config/user-profile-final.json
-```
-
-Expected output includes:
+Enter the deployment client secret when prompted:
 
 ```text
-username
-email
-firstName
-lastName
-organizationName
-partnerType
-address
-phoneNumber
-langCode
+Enter Keycloak deployment client secret:
 ```
 
-Other existing attributes will also be preserved.
+Review the displayed environment and User Profile
+JSON changes.
 
-Check for duplicate attribute names:
-
-```bash
-jq -r '.attributes[].name' \
-  config/user-profile-final.json \
-  | sort \
-  | uniq -d
-```
-
-Expected output:
+When prompted, enter:
 
 ```text
-No output
+DEPLOY
 ```
 
-Verify that all five MOSIP attributes exist:
+The installer builds and deploys the SPI.
 
-```bash
-jq -e '
-  [.attributes[].name] as $names
-  |
-  (
-    [
-      "organizationName",
-      "partnerType",
-      "address",
-      "phoneNumber",
-      "langCode"
-    ] - $names
-  ) | length == 0
-' config/user-profile-final.json
-```
+A single-replica Keycloak deployment will experience
+temporary downtime during the rollout.
 
-Expected output:
+Review the registration flow configuration.
+
+When prompted, enter:
 
 ```text
-true
+BIND
 ```
 
-Verify that existing non-attribute settings are unchanged:
+The installer applies the modified User Profile JSON
+and activates the new registration flow.
 
-```bash
-diff -u \
-  <(jq -S 'del(.attributes)' backup/user-profile-original.json) \
-  <(jq -S 'del(.attributes)' config/user-profile-final.json)
-```
+### 8.4 Expected Installation Output
 
-Expected output:
+Illustrative successful output:
 
 ```text
-No output
+==========================================
+MOSIP Keycloak 26 Registration Installer
+==========================================
+
+[1/10] Validating target environment
+[2/10] Preparing original MOSIP source
+[3/10] Backing up Keycloak configuration
+
+Role verified: AUTH_PARTNER
+Role verified: CREDENTIAL_PARTNER
+Role verified: DEVICE_PROVIDER
+Role verified: FTM_PROVIDER
+Role verified: ABIS_PARTNER
+Role verified: SDK_PARTNER
+
+[4/10] Generating Java SPI source
+[5/10] Generating modified User Profile JSON
+
+Added attribute: organizationName
+Added attribute: partnerType
+Added attribute: address
+Added attribute: phoneNumber
+Added attribute: langCode
+
+[6/10] Building SPI JAR using Maven
+
+[INFO] BUILD SUCCESS
+
+mosip-keycloak26-spi.jar: OK
+
+[7/10] Deploying SPI into Keycloak
+
+statefulset rolling update complete
+
+keycloak-0 SPI checksum verified
+
+[8/10] Configuring registration flow
+[9/10] Applying modified User Profile JSON
+[10/10] Verifying installation
+
+==========================================
+MOSIP SPI TECHNICAL INSTALLATION PASSED
+==========================================
+
+SPI build                : PASSED
+Configuration backup     : PASSED
+Keycloak deployment      : PASSED
+SPI checksum             : PASSED
+User Profile             : PASSED
+Registration flow        : PASSED
+
+==========================================
 ```
 
-Review the complete changes:
+Do not rerun install.sh blindly if installation fails.
+
+Review the error and use revert.sh if changes were
+already applied.
+
+---
+
+## 9. Understand the Generated User Profile JSON
+
+The installer automatically downloads the complete
+existing Keycloak User Profile JSON using the Admin API.
+
+It preserves the existing configuration and adds the
+required MOSIP attributes.
+
+### 9.1 Locate Backup Files
 
 ```bash
-diff -u \
-  backup/user-profile-original.json \
-  config/user-profile-final.json
+cd ~/mosip-keycloak26-registration
+
+B=$(cat backup/active-installation)
+
+ls -lh "$B"
 ```
 
-The differences should contain the intended additional attributes
-and may include JSON formatting changes.
-
-### 6.9. Apply the Complete User Profile JSON
-
-**Execution location:** Workstation and Keycloak Admin Console
-
-Display the final JSON:
-
-```bash
-cd ~/keycloak26-pmp-registration
-
-cat config/user-profile-final.json
-```
-
-Copy the complete output.
-
-Alternatively, open the file in an editor:
-
-```bash
-nano config/user-profile-final.json
-```
-
-Navigate to the Keycloak Admin Console:
-
-```text
-mosip → Realm settings → User profile → JSON editor
-```
-
-Perform the following steps:
-
-1. Click inside the existing JSON editor.
-2. Press Ctrl + A to select the complete existing JSON.
-3. Replace it with the complete content of
-   `config/user-profile-final.json`.
-4. Click Save.
-5. Verify that Keycloak accepts the configuration.
-
-> **Important:** At this stage, replace the entire editor
-> content with the generated final JSON.
->
-> Do not paste only `mosip-registration-attributes.json`
-> into the editor.
->
-> The final JSON already contains the original configuration
-> and the additional MOSIP attributes.
-
-Navigate to the Attributes tab and verify that the five
-MOSIP attributes are available.
-
-### 6.10. User Profile JSON Files Summary
+Important JSON files:
 
 | File | Purpose |
 |---|---|
-| backup/user-profile-original.json | Complete original configuration |
-| config/mosip-registration-attributes.json | Only five MOSIP attributes |
-| config/user-profile-final.json | Complete merged configuration |
+| user-profile-original.json | Complete original User Profile backup |
+| user-profile-modified.json | Original JSON with additional MOSIP attributes |
+| user-profile-applied.json | Configuration returned by Keycloak after applying changes |
+| realm-original.json | Original realm configuration |
+| flows-original.json | Original authentication flow configuration |
+| statefulset.json | Original Kubernetes StatefulSet configuration |
 
-Only `config/user-profile-final.json` should be pasted
-into the Keycloak JSON editor.
+### 9.2 View Original User Profile
 
-## 7. Enable User Self-Registration
-
-**Execution location:** Keycloak Admin Console
-
-Navigate to:
-
-```text
-mosip → Realm settings → Login
+```bash
+cat "$B/user-profile-original.json"
 ```
 
-Enable:
+### 9.3 View Modified User Profile
 
-```text
-User registration: ON
+```bash
+cat "$B/user-profile-modified.json"
 ```
 
-Retain existing approved settings for:
+### 9.4 Compare Original and Modified JSON
 
-- Email verification.
-- Password policy.
-- Duplicate email handling.
-- CAPTCHA.
-- Other authentication security settings.
-
-Click Save.
-
-No Keycloak restart is required.
-
-## 8. Verify PMP Registration Fields
-
-**Execution location:** Browser
-
-Open the PMP application:
-
-```text
-https://<pmp-host>
+```bash
+diff -u \
+"$B/user-profile-original.json" \
+"$B/user-profile-modified.json"
 ```
 
-Use an InPrivate or Incognito browser window.
+The installer adds the following attributes:
+
+| Attribute | Input Type |
+|---|---|
+| organizationName | Text |
+| partnerType | Dropdown |
+| address | Text |
+| phoneNumber | Text |
+| langCode | Dropdown |
+
+Example of the generated partnerType attribute:
+
+```json
+{
+  "name": "partnerType",
+  "displayName": "Partner Type",
+  "validations": {
+    "options": {
+      "options": [
+        "AUTH_PARTNER",
+        "CREDENTIAL_PARTNER",
+        "DEVICE_PROVIDER",
+        "FTM_PROVIDER",
+        "ABIS_PARTNER",
+        "SDK_PARTNER"
+      ]
+    }
+  },
+  "annotations": {
+    "inputType": "select",
+    "inputOptionLabels": {
+      "AUTH_PARTNER": "Authentication Partner",
+      "CREDENTIAL_PARTNER": "Credential Partner",
+      "DEVICE_PROVIDER": "Device Provider",
+      "FTM_PROVIDER": "FTM Provider",
+      "ABIS_PARTNER": "ABIS Partner",
+      "SDK_PARTNER": "SDK Partner"
+    }
+  },
+  "permissions": {
+    "view": ["admin", "user"],
+    "edit": ["admin", "user"]
+  },
+  "multivalued": false
+}
+```
+
+This is one attribute from the complete generated
+User Profile JSON.
+
+Do not manually replace the entire User Profile with
+this example.
+
+The installer applies the complete modified JSON
+automatically.
+
+The proposed validation rules and permissions must
+be reviewed against the target MOSIP configuration.
+
+Changing partnerType after registration must not
+change authorization or grant additional roles.
+
+---
+
+## 10. Verify the Implementation
+
+The installer already performs Kubernetes rollout,
+JAR checksum, provider discovery, User Profile and
+registration flow verification.
+
+Only the following functional checks are required
+after successful installation.
+
+### 10.1 Verify Registration Page
+
+Open the PMP portal in an Incognito window.
 
 Click Register.
 
-Verify that the following fields are displayed:
+Verify that the registration page contains:
 
 - Username
 - Password
@@ -850,2200 +2137,318 @@ Verify that the following fields are displayed:
 - Phone Number
 - Language
 
-### 8.1. Verify Registration Field Names
+Verify that the approved partner types appear in the
+Partner Type dropdown.
 
-**Execution location:** Browser Developer Tools
+### 10.2 Register a Partner
 
-Open the registration page.
-
-Press F12 and select the Console tab.
-
-Execute:
-
-```javascript
-console.table(
-    Array.from(
-        document.querySelectorAll(
-            'input[name], select[name]'
-        )
-    ).map(e => ({
-        name: e.name,
-        type: e.type
-    }))
-);
-```
-
-Expected field names:
+Example:
 
 ```text
-username
-password
-password-confirm
-email
-firstName
-lastName
-organizationName
-partnerType
-address
-phoneNumber
-langCode
+Username: mosip-ftm-test01
+Organization Name: Test Organization
+Partner Type: FTM Provider
+Language: English
 ```
 
-### 8.2. Verify Partner Type Dropdown Values
+Complete the registration process using valid test
+details.
 
-Execute the following in the same Browser Console:
+Complete any policy group selection, consent or other
+onboarding requirements applicable to the partner type.
 
-```javascript
-console.table(
-    Array.from(
-        document.querySelector(
-            'select[name="partnerType"]'
-        ).options
-    ).map(o => ({
-        value: o.value,
-        label: o.text
-    }))
-);
-```
+### 10.3 Verify Automatic Role Assignment
 
-Expected values:
-
-| Value | Label |
-|---|---|
-| DEVICE_PROVIDER | Device Provider |
-| FTM_PROVIDER | FTM Provider |
-| AUTH_PARTNER | Authentication Partner |
-| CREDENTIAL_PARTNER | Credential Partner or ISP |
-| ABIS_PARTNER | ABIS Partner |
-| SDK_PARTNER | SDK Partner |
-
-> **Important:** Do not complete partner registration until
-> the custom SPI and registration flow are configured.
-
-## 9. Verify Existing Partner Roles
-
-**Execution location:** Keycloak Admin Console
+Open the Keycloak Admin Console.
 
 Navigate to:
 
 ```text
-mosip → Realm roles
+mosip
+  → Users
+  → mosip-ftm-test01
+  → Role mapping
 ```
 
-Verify the following roles:
+Expected role:
 
 ```text
-AUTH_PARTNER
-CREDENTIAL_PARTNER
-DEVICE_PROVIDER
 FTM_PROVIDER
-ABIS_PARTNER
-SDK_PARTNER
 ```
 
-These roles should already exist after the MOSIP realm migration.
+The role must be assigned automatically.
 
-Verify that the migrated roles retain their original permissions
-and are authorized for self-registration.
+Do not add the role manually.
 
-Do not add these roles to `default-roles-mosip`.
+Repeat the test using Authentication Partner and
+other approved partner types.
 
-## 10. Analyze the Original MOSIP Custom SPI
+### 10.4 Verify PMS Database Registration
 
-The original MOSIP Keycloak implementation contains a custom
-registration SPI that assigns the selected partner role
-automatically.
+Execution location: pgAdmin.
 
-The standard Keycloak 26 image does not contain this provider.
+Connect to the mosip_pms database.
 
-### 10.1. Clone the Original MOSIP Keycloak Repository
-
-**Execution location:** Workstation
-
-**Working directory:** ~/keycloak26-pmp-registration/reference
-
-```bash
-cd ~/keycloak26-pmp-registration/reference
-```
-
-```bash
-git clone https://github.com/mosip/keycloak.git
-```
-
-If the repository already exists, skip the clone command.
-
-```bash
-cd ~/keycloak26-pmp-registration/reference/keycloak
-
-git checkout v1.2.0.1
-```
-
-Verify:
-
-```bash
-git describe --tags --exact-match
-
-pwd
-```
-
-Expected tag:
-
-```text
-v1.2.0.1
-```
-
-### 10.2. Verify Original Registration Options
-
-**Working directory:** ~/keycloak26-pmp-registration/reference/keycloak
-
-```bash
-cd ~/keycloak26-pmp-registration/reference/keycloak
-```
-
-```bash
-git grep -n -E \
-'AUTH_PARTNER|CREDENTIAL_PARTNER|DEVICE_PROVIDER|FTM_PROVIDER|ABIS_PARTNER|SDK_PARTNER' \
-v1.2.0.1 -- keycloak-artemis/theme/base/login/register.ftl
-```
-
-This confirms that the original MOSIP registration form
-supports the six partner types.
-
-### 10.3. Locate the Original SPI JAR
-
-```bash
-cd ~/keycloak26-pmp-registration/reference/keycloak
-```
-
-```bash
-ls -lh \
-keycloak-artemis/standalone/deployments/spi-keycloak.jar
-```
-
-### 10.4. Verify Original Role Assignment Logic
-
-```bash
-javap \
-  -classpath keycloak-artemis/standalone/deployments/spi-keycloak.jar \
-  -p -c info.mosip.keycloak.provider.CustomRegistrationProfile \
-  | sed -n '/public void success(/,/public void /p'
-```
-
-The original SPI performs the equivalent of:
-
-```java
-String partnerType =
-    form.getFirst("user.attributes.partnerType");
-
-RoleModel role =
-    context.getRealm().getRole(partnerType);
-
-user.grantRole(role);
-```
-
-### 10.5. Compatibility Changes Required
-
-| Keycloak 16 | Keycloak 26 |
-|---|---|
-| WildFly | Quarkus |
-| javax.ws.rs | jakarta.ws.rs |
-| RESTEasy HttpRequest | Keycloak HttpRequest |
-| user.attributes.partnerType | partnerType |
-| user.attributes.organizationName | organizationName |
-| user.attributes.phoneNumber | phoneNumber |
-| user.attributes.address | address |
-| standalone/deployments | /opt/keycloak/providers |
-
-A new compatible SPI is required to restore the functionality.
-
-## 11. Copy Keycloak 26 Dependencies
-
-**Execution location:** Workstation
-
-**Working directory:** ~/keycloak26-pmp-registration
-
-### 11.1. Verify the Running Keycloak Image
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-kubectl get statefulset keycloak \
-  -n keycloak26 \
-  -o jsonpath='{.spec.template.spec.containers[?(@.name=="keycloak")].image}'
-
-echo
-```
-
-Expected output:
-
-```text
-quay.io/keycloak/keycloak:26.7.4
-```
-
-### 11.2. List Keycloak Libraries
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-kubectl exec -n keycloak26 keycloak-0 -- \
-  ls /opt/keycloak/lib/lib/main/
-```
-
-### 11.3. Generate Required Libraries List
-
-```bash
-kubectl exec -n keycloak26 keycloak-0 -- \
-  ls /opt/keycloak/lib/lib/main/ \
-  | grep '\.jar$' \
-  | grep -Ei 'keycloak|jakarta|resteasy|jboss-logging' \
-  > config/keycloak-libraries.txt
-```
-
-Verify:
-
-```bash
-cat config/keycloak-libraries.txt
-
-wc -l config/keycloak-libraries.txt
-```
-
-### 11.4. Copy Libraries to the Workstation
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-(
-  set -e
-
-  test -s config/keycloak-libraries.txt
-
-  while IFS= read -r JAR; do
-
-    echo "Copying $JAR"
-
-    kubectl exec -n keycloak26 keycloak-0 -- \
-      cat "/opt/keycloak/lib/lib/main/$JAR" \
-      > "libs/$JAR" || {
-        rm -f "libs/$JAR"
-        exit 1
-      }
-
-  done < config/keycloak-libraries.txt
-
-  echo "LIBRARY COPY COMPLETED"
-)
-```
-
-The libraries are copied from the running Keycloak pod
-to the local `libs` directory.
-
-This approach does not require tar inside the container.
-
-### 11.5. Verify Downloaded Libraries
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-find libs -name '*.jar' | wc -l
-
-du -sh libs
-```
-
-Validate all JAR files:
-
-```bash
-(
-  set -e
-
-  for JAR in libs/*.jar; do
-
-    jar tf "$JAR" >/dev/null || {
-      echo "Invalid JAR: $JAR"
-      exit 1
-    }
-
-  done
-
-  echo "ALL JAR FILES ARE VALID"
-)
-```
-
-If compilation reports missing dependencies, copy the
-required additional JARs from the same Keycloak installation.
-
-## 12. Develop the Custom Registration SPI
-
-**Execution location:** Workstation
-
-**Working directory:** ~/keycloak26-pmp-registration
-
-### 12.1. Create Java Source File
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-Execute the following complete command to create the
-Java source file.
-
-```bash
-cat > src/main/java/info/mosip/keycloak/provider/CustomRegistrationProfile.java <<'EOF'
-package info.mosip.keycloak.provider;
-
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Set;
-import java.util.logging.Logger;
-
-import jakarta.ws.rs.core.MultivaluedMap;
-
-import org.keycloak.Config;
-import org.keycloak.authentication.FormAction;
-import org.keycloak.authentication.FormActionFactory;
-import org.keycloak.authentication.FormContext;
-import org.keycloak.authentication.ValidationContext;
-import org.keycloak.forms.login.LoginFormsProvider;
-import org.keycloak.models.AuthenticationExecutionModel;
-import org.keycloak.models.KeycloakSession;
-import org.keycloak.models.KeycloakSessionFactory;
-import org.keycloak.models.RealmModel;
-import org.keycloak.models.RoleModel;
-import org.keycloak.models.UserModel;
-import org.keycloak.models.utils.FormMessage;
-import org.keycloak.provider.ProviderConfigProperty;
-
-public class CustomRegistrationProfile
-        implements FormAction, FormActionFactory {
-
-    public static final String PROVIDER_ID =
-            "mosip-partner-role-assignment";
-
-    private static final Logger LOG =
-            Logger.getLogger(
-                CustomRegistrationProfile.class.getName()
-            );
-
-    private static final String PARTNER_TYPE =
-            "partnerType";
-
-    private static final Set<String> ALLOWED_ROLES =
-            Set.of(
-                "AUTH_PARTNER",
-                "CREDENTIAL_PARTNER",
-                "DEVICE_PROVIDER",
-                "FTM_PROVIDER",
-                "ABIS_PARTNER",
-                "SDK_PARTNER"
-            );
-
-    private boolean isPmpClient(FormContext context) {
-
-        String clientId =
-                System.getenv("MOSIP_PMP_CLIENT_ID");
-
-        return clientId != null
-                && !clientId.isBlank()
-                && "mosip".equals(
-                    context.getRealm().getName()
-                )
-                && clientId.equals(
-                    context.getAuthenticationSession()
-                           .getClient()
-                           .getClientId()
-                );
-    }
-
-    private void validateRequired(
-            MultivaluedMap<String, String> form,
-            List<FormMessage> errors,
-            String field,
-            String message) {
-
-        String value = form.getFirst(field);
-
-        if (value == null || value.isBlank()) {
-
-            errors.add(
-                new FormMessage(field, message)
-            );
-
-            LOG.warning(
-                "MOSIP registration validation: missing field "
-                + field
-            );
-        }
-    }
-
-    @Override
-    public void validate(ValidationContext context) {
-
-        if (!isPmpClient(context)) {
-            context.success();
-            return;
-        }
-
-        MultivaluedMap<String, String> form =
-                context.getHttpRequest()
-                       .getDecodedFormParameters();
-
-        List<FormMessage> errors = new ArrayList<>();
-
-        validateRequired(
-                form,
-                errors,
-                PARTNER_TYPE,
-                "Please specify partner type"
-        );
-
-        validateRequired(
-                form,
-                errors,
-                "organizationName",
-                "Please specify organization name"
-        );
-
-        validateRequired(
-                form,
-                errors,
-                "phoneNumber",
-                "Please specify phone number"
-        );
-
-        validateRequired(
-                form,
-                errors,
-                "address",
-                "Please specify address"
-        );
-
-        String partnerType = form.getFirst(PARTNER_TYPE);
-
-        if (partnerType == null
-                || !ALLOWED_ROLES.contains(partnerType)
-                || context.getRealm()
-                          .getRole(partnerType) == null) {
-
-            errors.add(
-                new FormMessage(
-                    PARTNER_TYPE,
-                    "Invalid or unsupported partner type"
-                )
-            );
-
-            LOG.warning(
-                "MOSIP registration validation: "
-                + "invalid or unsupported partner type"
-            );
-        }
-
-        if (!errors.isEmpty()) {
-
-            LOG.warning(
-                "MOSIP registration validation failed. "
-                + "Error count: " + errors.size()
-            );
-
-            context.error("invalid_registration");
-
-            context.validationError(form, errors);
-
-            return;
-        }
-
-        LOG.info(
-            "MOSIP partner registration validation passed"
-        );
-
-        context.success();
-    }
-
-    @Override
-    public void success(FormContext context) {
-
-        if (!isPmpClient(context)) {
-            return;
-        }
-
-        UserModel user = context.getUser();
-
-        if (user == null) {
-
-            throw new IllegalStateException(
-                "MOSIP registration: user not created"
-            );
-        }
-
-        String partnerType =
-                user.getFirstAttribute(PARTNER_TYPE);
-
-        String submittedPartnerType =
-                context.getHttpRequest()
-                       .getDecodedFormParameters()
-                       .getFirst(PARTNER_TYPE);
-
-        if (partnerType == null
-                || !ALLOWED_ROLES.contains(partnerType)
-                || !partnerType.equals(submittedPartnerType)) {
-
-            throw new IllegalStateException(
-                "Invalid MOSIP partner registration attribute"
-            );
-        }
-
-        RoleModel role =
-                context.getRealm().getRole(partnerType);
-
-        if (role == null) {
-
-            throw new IllegalStateException(
-                "MOSIP partner role does not exist"
-            );
-        }
-
-        user.grantRole(role);
-
-        LOG.info(
-            "MOSIP partner role assigned: userId="
-            + user.getId()
-            + " role="
-            + partnerType
-        );
-    }
-
-    @Override
-    public String getId() {
-        return PROVIDER_ID;
-    }
-
-    @Override
-    public String getDisplayType() {
-        return "MOSIP Partner Role Assignment";
-    }
-
-    @Override
-    public String getHelpText() {
-        return "Validates MOSIP partner registration "
-                + "and assigns permitted roles.";
-    }
-
-    @Override
-    public String getReferenceCategory() {
-        return null;
-    }
-
-    @Override
-    public boolean isConfigurable() {
-        return false;
-    }
-
-    @Override
-    public boolean isUserSetupAllowed() {
-        return false;
-    }
-
-    @Override
-    public AuthenticationExecutionModel.Requirement[]
-            getRequirementChoices() {
-
-        return new AuthenticationExecutionModel.Requirement[] {
-
-            AuthenticationExecutionModel.Requirement.REQUIRED,
-
-            AuthenticationExecutionModel.Requirement.DISABLED
-        };
-    }
-
-    @Override
-    public List<ProviderConfigProperty>
-            getConfigProperties() {
-
-        return List.of();
-    }
-
-    @Override
-    public FormAction create(KeycloakSession session) {
-
-        return new CustomRegistrationProfile();
-    }
-
-    @Override
-    public void buildPage(
-            FormContext context,
-            LoginFormsProvider form) {
-    }
-
-    @Override
-    public boolean requiresUser() {
-        return false;
-    }
-
-    @Override
-    public boolean configuredFor(
-            KeycloakSession session,
-            RealmModel realm,
-            UserModel user) {
-
-        return true;
-    }
-
-    @Override
-    public void setRequiredActions(
-            KeycloakSession session,
-            RealmModel realm,
-            UserModel user) {
-    }
-
-    @Override
-    public void init(Config.Scope config) {
-    }
-
-    @Override
-    public void postInit(KeycloakSessionFactory factory) {
-    }
-
-    @Override
-    public void close() {
-    }
-}
-EOF
-```
-
-> **Note:** The above source is a consolidated reference
-> implementation of the working V2 SPI, including additional
-> validation logging and a submitted-versus-stored partner
-> type comparison. Use the exact validated Java source from
-> the working environment when publishing a tested release.
-
-### 12.2. Verify Java Source
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-ls -lh \
-src/main/java/info/mosip/keycloak/provider/CustomRegistrationProfile.java
-```
-
-Verify that the legacy registration attribute prefix
-is not present:
-
-```bash
-grep -n 'user\.attributes\.' \
-src/main/java/info/mosip/keycloak/provider/CustomRegistrationProfile.java
-```
-
-Expected output:
-
-```text
-No output
-```
-
-Verify the role assignment implementation:
-
-```bash
-grep -nE \
-'PARTNER_TYPE|getFirstAttribute|grantRole|ALLOWED_ROLES' \
-src/main/java/info/mosip/keycloak/provider/CustomRegistrationProfile.java
-```
-
-### 12.3. Custom SPI Functionality
-
-The custom SPI performs the following operations:
-
-- Restricts role assignment to the mosip realm.
-- Restricts role assignment to the configured PMP client.
-- Validates mandatory registration fields.
-- Validates the selected partner type.
-- Verifies that the corresponding realm role exists.
-- Retrieves the stored partnerType attribute.
-- Assigns the corresponding role automatically.
-
-> **Security Note:** The client ID and role allowlist are not
-> substitutes for partner eligibility and approval controls.
-> Only roles authorized for self-registration should be
-> included in the allowlist.
-
-## 13. Register the Custom SPI Provider
-
-**Execution location:** Workstation
-
-**Working directory:** ~/keycloak26-pmp-registration
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-Create the service provider configuration file:
-
-```bash
-cat > src/main/resources/META-INF/services/org.keycloak.authentication.FormActionFactory <<'EOF'
-info.mosip.keycloak.provider.CustomRegistrationProfile
-EOF
-```
-
-Verify:
-
-```bash
-cat src/main/resources/META-INF/services/org.keycloak.authentication.FormActionFactory
-```
-
-Expected output:
-
-```text
-info.mosip.keycloak.provider.CustomRegistrationProfile
-```
-
-This file enables Keycloak to discover the custom provider
-during startup.
-
-## 14. Compile and Generate the Custom SPI JAR
-
-**Execution location:** Workstation
-
-**Working directory:** ~/keycloak26-pmp-registration
-
-Do not execute the following commands inside the Keycloak pod.
-
-### 14.1. Verify Java and Dependencies
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-java -version
-
-javac -version
-
-find libs -name '*.jar' | wc -l
-```
-
-### 14.2. Compile and Package the SPI
-
-Execute the following commands together:
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-(
-  set -e
-
-  KC_CP=$(find "$PWD/libs" -name '*.jar' | paste -sd ':' -)
-
-  SRC=src/main/java/info/mosip/keycloak/provider/CustomRegistrationProfile.java
-
-  BUILD_DIR=$(mktemp -d "$PWD/classes-v2.XXXXXX")
-
-  test -n "$KC_CP"
-
-  test -f "$SRC"
-
-  javac --release 21 \
-    -classpath "$KC_CP" \
-    -d "$BUILD_DIR" \
-    "$SRC"
-
-  cp -r src/main/resources/* "$BUILD_DIR/"
-
-  jar --create \
-    --file target/mosip-keycloak26-spi-v2.jar \
-    -C "$BUILD_DIR" .
-
-  echo "SPI V2 BUILD SUCCESSFUL"
-)
-```
-
-Expected output:
-
-```text
-SPI V2 BUILD SUCCESSFUL
-```
-
-The generated JAR will be available at:
-
-```text
-~/keycloak26-pmp-registration/target/mosip-keycloak26-spi-v2.jar
-```
-
-Do not continue if compilation fails.
-
-### 14.3. Verify Generated JAR
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-ls -lh target/mosip-keycloak26-spi-v2.jar
-
-jar tf target/mosip-keycloak26-spi-v2.jar
-```
-
-Expected structure:
-
-```text
-META-INF/
-META-INF/MANIFEST.MF
-META-INF/services/
-META-INF/services/org.keycloak.authentication.FormActionFactory
-info/
-info/mosip/
-info/mosip/keycloak/
-info/mosip/keycloak/provider/
-info/mosip/keycloak/provider/CustomRegistrationProfile.class
-```
-
-### 14.4. Verify Role Assignment Logic
-
-```bash
-javap \
-  -classpath target/mosip-keycloak26-spi-v2.jar \
-  -p -c info.mosip.keycloak.provider.CustomRegistrationProfile \
-  | grep -E \
-'AUTH_PARTNER|CREDENTIAL_PARTNER|DEVICE_PROVIDER|FTM_PROVIDER|ABIS_PARTNER|SDK_PARTNER|getFirstAttribute|grantRole'
-```
-
-Verify that all six partner roles, getFirstAttribute()
-and grantRole() are present.
-
-## 15. Back Up Existing Keycloak Configuration
-
-**Execution location:** Workstation
-
-**Working directory:** ~/keycloak26-pmp-registration
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-Create a timestamped backup directory:
-
-```bash
-BACKUP_DIR="backup/pre-spi-$(date +%Y%m%d-%H%M%S)"
-
-mkdir -p "$BACKUP_DIR"
-
-echo "$BACKUP_DIR" > backup/latest-backup-path.txt
-```
-
-Back up the StatefulSet:
-
-```bash
-kubectl get statefulset keycloak \
-  -n keycloak26 \
-  -o yaml > "$BACKUP_DIR/keycloak-statefulset.yaml"
-```
-
-Back up rollout history:
-
-```bash
-kubectl rollout history statefulset/keycloak \
-  -n keycloak26 \
-  > "$BACKUP_DIR/rollout-history.txt"
-```
-
-Back up the existing SPI ConfigMap, if available:
-
-```bash
-if kubectl get configmap mosip-keycloak26-spi \
-    -n keycloak26 >/dev/null 2>&1; then
-
-  kubectl get configmap mosip-keycloak26-spi \
-    -n keycloak26 \
-    -o yaml > "$BACKUP_DIR/spi-configmap.yaml"
-
-  kubectl get configmap mosip-keycloak26-spi \
-    -n keycloak26 \
-    -o json \
-    | jq -r '.binaryData["mosip-keycloak26-spi.jar"]' \
-    | base64 -d \
-    > "$BACKUP_DIR/previous-spi.jar"
-
-fi
-```
-
-Verify the backup:
-
-```bash
-ls -lh "$BACKUP_DIR"
-```
-
-> **Note:** Keep the original User Profile JSON and
-> Kubernetes backups for rollback. Do not publish
-> environment-specific backups in a public repository.
-
-## 16. Create SPI ConfigMap
-
-**Execution location:** Workstation
-
-**Working directory:** ~/keycloak26-pmp-registration
-
-### 16.1. Generate ConfigMap YAML
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-kubectl create configmap mosip-keycloak26-spi \
-  -n keycloak26 \
-  --from-file=mosip-keycloak26-spi.jar=target/mosip-keycloak26-spi-v2.jar \
-  --dry-run=client \
-  -o yaml > manifests/mosip-keycloak26-spi-configmap.yaml
-```
-
-Verify:
-
-```bash
-ls -lh manifests/mosip-keycloak26-spi-configmap.yaml
-```
-
-### 16.2. Apply ConfigMap
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-kubectl apply \
-  -f manifests/mosip-keycloak26-spi-configmap.yaml
-```
-
-Verify:
-
-```bash
-kubectl get configmap mosip-keycloak26-spi \
-  -n keycloak26
-```
-
-### 16.3. Verify JAR Checksums
-
-Local JAR:
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-sha256sum target/mosip-keycloak26-spi-v2.jar
-```
-
-ConfigMap JAR:
-
-```bash
-kubectl get configmap mosip-keycloak26-spi \
-  -n keycloak26 \
-  -o json \
-  | jq -r '.binaryData["mosip-keycloak26-spi.jar"]' \
-  | base64 -d \
-  | sha256sum
-```
-
-Both checksums must match.
-
-Do not continue if the checksums are different.
-
-## 17. Mount Custom SPI into Keycloak
-
-### 17.1. Verify PMP Client ID
-
-**Execution location:** Keycloak Admin Console
-
-Navigate to:
-
-```text
-mosip → Clients
-```
-
-Verify that the PMP client ID is:
-
-```text
-mosip-pms-client
-```
-
-The client ID can also be verified from the client_id
-parameter in the PMP authentication URL.
-
-### 17.2. Create StatefulSet Patch
-
-**Execution location:** Workstation
-
-**Working directory:** ~/keycloak26-pmp-registration
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-cat > manifests/spi-patch.yaml <<'EOF'
-spec:
-  template:
-    spec:
-      volumes:
-        - name: mosip-keycloak26-spi
-          configMap:
-            name: mosip-keycloak26-spi
-
-      containers:
-        - name: keycloak
-          env:
-            - name: MOSIP_PMP_CLIENT_ID
-              value: mosip-pms-client
-
-          volumeMounts:
-            - name: mosip-keycloak26-spi
-              mountPath: /opt/keycloak/providers/mosip-keycloak26-spi.jar
-              subPath: mosip-keycloak26-spi.jar
-              readOnly: true
-EOF
-```
-
-Verify the patch:
-
-```bash
-cat manifests/spi-patch.yaml
-```
-
-### 17.3. Verify Keycloak Startup Configuration
-
-```bash
-kubectl get statefulset keycloak \
-  -n keycloak26 \
-  -o json \
-  | jq '
-    .spec.template.spec.containers[]
-    | select(.name == "keycloak")
-    | {
-        image,
-        command,
-        args,
-        securityContext
-      }
-  '
-```
-
-The validated environment uses the standard Keycloak
-start command, which discovers and installs custom
-providers during startup.
-
-If Keycloak uses `start --optimized` or a read-only
-installation, review the provider build requirements
-before applying this procedure.
-
-### 17.4. Validate StatefulSet Patch
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-kubectl patch statefulset keycloak \
-  -n keycloak26 \
-  --type=strategic \
-  --patch-file manifests/spi-patch.yaml \
-  --dry-run=server \
-  -o name
-```
-
-Expected output:
-
-```text
-statefulset.apps/keycloak
-```
-
-### 17.5. Apply StatefulSet Patch
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-kubectl patch statefulset keycloak \
-  -n keycloak26 \
-  --type=strategic \
-  --patch-file manifests/spi-patch.yaml
-```
-
-Expected output:
-
-```text
-statefulset.apps/keycloak patched
-```
-
-Applying the patch changes the pod template and
-automatically triggers a rollout when the StatefulSet
-uses the RollingUpdate strategy.
-
-### 17.6. Monitor Keycloak Rollout
-
-```bash
-kubectl rollout status statefulset/keycloak \
-  -n keycloak26 \
-  --timeout=600s
-```
-
-```bash
-kubectl get pods -n keycloak26
-```
-
-Expected output:
-
-```text
-NAME                    READY   STATUS    RESTARTS
-keycloak-0              1/1     Running   0
-keycloak-postgresql-0   1/1     Running   0
-```
-
-> **Important:** If the StatefulSet patch is already present
-> and only the ConfigMap JAR is updated, execute the
-> following restart command instead of applying an
-> unnecessary additional patch.
-
-```bash
-kubectl rollout restart statefulset/keycloak \
-  -n keycloak26
-```
-
-```bash
-kubectl rollout status statefulset/keycloak \
-  -n keycloak26 \
-  --timeout=600s
-```
-
-The restart is required because the ConfigMap JAR is
-mounted using subPath.
-
-A single-replica Keycloak deployment will experience
-temporary authentication downtime.
-
-## 18. Verify Custom SPI Deployment
-
-**Execution location:** Workstation
-
-**Working directory:** ~/keycloak26-pmp-registration
-
-### 18.1. Verify Mounted JAR
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-kubectl exec -n keycloak26 keycloak-0 -- \
-  ls -lh /opt/keycloak/providers/
-```
-
-Expected output includes:
-
-```text
-mosip-keycloak26-spi.jar
-```
-
-### 18.2. Verify All Three Checksums
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-echo "Local JAR:"
-
-sha256sum target/mosip-keycloak26-spi-v2.jar
-
-echo "ConfigMap JAR:"
-
-kubectl get configmap mosip-keycloak26-spi \
-  -n keycloak26 \
-  -o json \
-  | jq -r '.binaryData["mosip-keycloak26-spi.jar"]' \
-  | base64 -d \
-  | sha256sum
-
-echo "Mounted JAR:"
-
-kubectl exec -n keycloak26 keycloak-0 -- \
-  cat /opt/keycloak/providers/mosip-keycloak26-spi.jar \
-  | sha256sum
-```
-
-All three checksums must match.
-
-### 18.3. Verify Environment Variable
-
-```bash
-kubectl exec -n keycloak26 keycloak-0 -- \
-  printenv MOSIP_PMP_CLIENT_ID
-```
-
-Expected output:
-
-```text
-mosip-pms-client
-```
-
-### 18.4. Verify Keycloak Startup Logs
-
-```bash
-kubectl logs -n keycloak26 keycloak-0 \
-  | grep -Ei \
-'mosip|provider|augmentation|error|exception'
-```
-
-Expected messages include:
-
-```text
-mosip-partner-role-assignment
-
-Quarkus augmentation completed
-```
-
-The following warning may also appear:
-
-```text
-KC-SERVICES0047
-```
-
-This warning indicates that the provider implements an
-internal Keycloak SPI.
-
-It does not indicate a deployment failure, but the
-provider must be retested during future Keycloak upgrades.
-
-### 18.5. Verify Keycloak Connectivity
-
-**Execution location:** Workstation
-
-Set the actual Keycloak URL:
-
-```bash
-KEYCLOAK_URL='https://iam.example.org/auth'
-```
-
-Replace `iam.example.org` with the actual Keycloak hostname.
-
-```bash
-curl -fsS \
-  "$KEYCLOAK_URL/realms/mosip/.well-known/openid-configuration" \
-  | jq -r '.issuer'
-```
-
-Expected output:
-
-```text
-https://iam.example.org/auth/realms/mosip
-```
-
-## 19. Configure Custom Registration Authentication Flow
-
-**Execution location:** Keycloak Admin Console
-
-Deploying the SPI JAR alone is not sufficient.
-
-The custom provider must be configured in the Keycloak
-registration authentication flow.
-
-### 19.1. Duplicate Existing Registration Flow
-
-Navigate to:
-
-```text
-mosip → Authentication → Flows
-```
-
-Select the existing `registration` flow.
-
-Click Duplicate.
-
-Enter the new flow name:
-
-```text
-mosip-registration
-```
-
-Click Save.
-
-### 19.2. Add Custom Registration Execution
-
-Open the `mosip-registration` flow.
-
-Inside the Registration Form subflow:
-
-1. Click Add execution.
-2. Search for MOSIP Partner Role Assignment.
-3. Select the provider.
-4. Click Add.
-
-If the provider is not available, verify the mounted
-JAR and Keycloak startup logs.
-
-### 19.3. Configure Execution Order
-
-The final registration flow should contain:
-
-| Execution | Requirement |
-|---|---|
-| Registration Form | Required |
-| Registration User Creation | Required |
-| Profile Validation | Required |
-| Password Validation | Required |
-| reCAPTCHA | Retain existing setting |
-| MOSIP Partner Role Assignment | Required |
-
-Keep the custom execution after native user creation
-and profile validation.
-
-Preserve all existing validation and security executions.
-
-### 19.4. Enable Custom SPI
-
-Set the execution requirement to:
-
-```text
-MOSIP Partner Role Assignment: Required
-```
-
-Enable the execution only after verifying the approved
-self-registration roles.
-
-### 19.5. Bind Custom Registration Flow
-
-Navigate to:
-
-```text
-Authentication → Flows → mosip-registration
-```
-
-Click Bind flow.
-
-Select:
-
-```text
-Registration flow
-```
-
-Verify the active registration flow:
-
-```text
-mosip-registration
-```
-
-No additional Keycloak restart is required.
-
-## 20. Verify MOSIP Backend Keycloak Configuration
-
-MOSIP backend services must communicate with the
-new Keycloak instance.
-
-### 20.1. Verify Keycloak Service and Endpoints
-
-**Execution location:** Workstation
-
-**Working directory:** Any directory
-
-```bash
-kubectl get svc,endpoints -n keycloak26
-```
-
-Verify that the Keycloak service has active endpoints.
-
-### 20.2. Verify Keycloak Host ConfigMap
-
-```bash
-kubectl get configmap keycloak-host \
-  -n config-server \
-  -o yaml
-```
-
-Expected configuration:
-
-```yaml
-data:
-  keycloak-external-host: iam.example.org
-  keycloak-internal-host: keycloak.keycloak26
-  keycloak-internal-service-url: http://keycloak.keycloak26/auth/
-  keycloak-internal-url: http://keycloak.keycloak26
-```
-
-Replace the external hostname with the actual hostname.
-
-### 20.3. Update ConfigMap if Required
-
-Execute this step only if the ConfigMap still points
-to the old Keycloak instance.
-
-**Execution location:** Workstation
-
-**Working directory:** ~/keycloak26-pmp-registration
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-Back up the existing ConfigMap:
-
-```bash
-kubectl get configmap keycloak-host \
-  -n config-server \
-  -o yaml > backup/keycloak-host-config-server.yaml
-```
-
-Update only the internal Keycloak values:
-
-```bash
-kubectl patch configmap keycloak-host \
-  -n config-server \
-  --type=merge \
-  -p '{
-    "data": {
-      "keycloak-internal-host": "keycloak.keycloak26",
-      "keycloak-internal-service-url": "http://keycloak.keycloak26/auth/",
-      "keycloak-internal-url": "http://keycloak.keycloak26"
-    }
-  }'
-```
-
-Verify:
-
-```bash
-kubectl get configmap keycloak-host \
-  -n config-server \
-  -o yaml
-```
-
-### 20.4. Verify Keycloak ConfigMaps in Active Namespaces
-
-```bash
-kubectl get configmap -A \
-  | grep keycloak-host
-```
-
-Display the configured internal Keycloak URLs:
-
-```bash
-kubectl get configmap -A -o json \
-  | jq -r '
-    .items[]
-    | select(.metadata.name == "keycloak-host")
-    | [
-        .metadata.namespace,
-        .data["keycloak-internal-host"],
-        .data["keycloak-internal-url"]
-      ]
-    | @tsv
-  '
-```
-
-Verify that active MOSIP namespaces use the new
-Keycloak service.
-
-Update any stale ConfigMaps using the environment's
-approved configuration synchronization process.
-
-Do not modify the old Keycloak namespace if it is
-retained for rollback.
-
-### 20.5. Verify PMS Configuration
-
-**Execution location:** MOSIP configuration repository
-
-**Working directory:** Existing mosip-config repository
-
-Navigate to the actual local mosip-config repository.
-
-For example:
-
-```bash
-cd ~/mosip-config
-```
-
-Replace the path if the repository is maintained
-in a different location.
-
-Locate the property file:
-
-```bash
-find . -name 'partner-management-default.properties'
-```
-
-Verify the required properties:
-
-```bash
-find . -name 'partner-management-default.properties' \
-  -exec grep -HnE \
-  '^mosip\.iam\.admin-url|^mosip\.role\.pms\.userconsent' {} \;
-```
-
-Expected existing configuration:
-
-```properties
-mosip.iam.admin-url=${keycloak.internal.url}/auth/admin/
-```
-
-```properties
-mosip.role.pms.userconsent=AUTH_PARTNER,ABIS_PARTNER,SDK_PARTNER,DEVICE_PROVIDER,FTM_PROVIDER,CREDENTIAL_PARTNER,PARTNER_ADMIN,ONLINE_VERIFICATION_PARTNER,POLICYMANAGER
-```
-
-No changes to PMS role authorization properties were
-required in the validated environment.
-
-Do not change PMS registration flags or manually insert
-database records as a workaround.
-
-### 20.6. Restart Dependent Services if Required
-
-**Execution location:** Workstation
-
-**Working directory:** Any directory
-
-Restart dependent services only if their Keycloak
-configuration has changed or needs refreshing.
-
-For AuthManager:
-
-```bash
-kubectl get deployments -n authmanager
-```
-
-```bash
-kubectl rollout restart deployment/authmanager \
-  -n authmanager
-```
-
-```bash
-kubectl rollout status deployment/authmanager \
-  -n authmanager \
-  --timeout=600s
-```
-
-The custom SPI deployment itself does not require
-additional PMS or AuthManager restarts.
-
-## 21. Test End-to-End Partner Registration
-
-### 21.1. Monitor Keycloak Logs
-
-**Execution location:** Workstation
-
-**Working directory:** Any directory
-
-Open a separate terminal:
-
-```bash
-kubectl logs -f -n keycloak26 keycloak-0 \
-  | grep --line-buffered -Ei \
-'MOSIP|REGISTER_ERROR|invalid_registration|exception|error'
-```
-
-### 21.2. Monitor PMS Logs
-
-Open another terminal:
-
-```bash
-kubectl logs -f -n pms deployment/pms-partner \
-  | grep --line-buffered -Ei \
-'partners|user-consent|policy.group|403|exception'
-```
-
-### 21.3. Register a New Partner
-
-**Execution location:** Browser
-
-Open the PMP application in an InPrivate browser window.
-
-```text
-https://<pmp-host>
-```
-
-Click Register.
-
-Enter the following details:
-
-| Field | Example |
-|---|---|
-| Username | mosipkc26test01 |
-| First Name | Test |
-| Last Name | User |
-| Organization Name | Test Organization |
-| Partner Type | Authentication Partner |
-| Email | Unique valid test email |
-| Address | Valid test address |
-| Phone Number | Valid test phone number |
-| Language | English |
-| Password | Valid password |
-
-Click Register.
-
-Complete the normal PMP onboarding steps, including
-policy group selection and consent wherever applicable.
-
-### 21.4. Verify Registration Logs
-
-Expected log format for the reference SPI implementation:
-
-```text
-MOSIP partner registration validation passed
-
-MOSIP partner role assigned: userId=<UUID> role=AUTH_PARTNER
-```
-
-The exact log messages depend on the compiled Java source.
-
-## 22. Verify Automatic Partner Role Assignment
-
-**Execution location:** Keycloak Admin Console
-
-Navigate to:
-
-```text
-mosip → Users → mosipkc26test01 → Role mapping
-```
-
-Verify that the following role is automatically assigned:
-
-```text
-AUTH_PARTNER
-```
-
-Verify the user attributes under the Details tab.
-
-| Attribute | Expected Value |
-|---|---|
-| organizationName | Test Organization |
-| partnerType | AUTH_PARTNER |
-| address | Registered address |
-| phoneNumber | Registered phone number |
-| langCode | eng |
-
-No manual role assignment is required.
-
-## 23. Verify PMS Database Registration
-
-The custom SPI assigns the partner role in Keycloak.
-
-The PMS application is responsible for creating the
-partner record in PostgreSQL.
-
-### 23.1. Connect to PostgreSQL
-
-**Execution location:** pgAdmin
-
-Connect to the MOSIP PostgreSQL server.
-
-Navigate to:
-
-```text
-Databases → mosip_pms → Schemas → pms → Tables → partner
-```
-
-Open Query Tool for the `mosip_pms` database.
-
-### 23.2. Verify Database Connection
-
-Execute the following SQL query:
+Verify the partner table structure:
 
 ```sql
-SELECT current_database();
+SELECT column_name, data_type
+FROM information_schema.columns
+WHERE table_schema = 'pms'
+AND table_name = 'partner';
 ```
 
-Expected output:
-
-```text
-mosip_pms
-```
-
-### 23.3. Verify Registered Partner
-
-Execute:
+Query the registered partner using its actual partner
+identifier:
 
 ```sql
 SELECT *
 FROM pms.partner
-WHERE id = 'mosipkc26test01';
+WHERE id = 'replace-with-actual-partner-id';
 ```
-
-Replace the partner ID with the newly registered partner ID.
 
 Expected result:
 
-```text
-One partner record returned
-```
+A partner record exists after successful PMS onboarding.
 
-Verify the organization, partner type and applicable
-policy group details.
+The partner identifier may differ from the Keycloak
+username.
 
-No manual INSERT or UPDATE statement is required.
+No manual database insertion is required.
 
-### 23.4. Verify PMS Logs
+### 10.5 Verify PMP Login
 
-**Execution location:** Workstation
-
-**Working directory:** Any directory
-
-```bash
-kubectl logs -n pms deployment/pms-partner \
-  --since=15m \
-  | grep -Ei \
-'partners|user-consent|policy.group|403|Access is denied|exception'
-```
-
-Verify that partner registration and consent requests
-complete successfully.
-
-If a mandatory policy group error occurs, verify the
-normal PMS policy group configuration and onboarding process.
-
-Do not bypass PMS validation.
-
-## 24. Verify Successful PMP Login
-
-**Execution location:** Browser
-
-Open:
-
-```text
-https://<pmp-host>
-```
+Logout from PMP.
 
 Login using the newly registered partner credentials.
 
-Verify successful access to the PMP dashboard.
+Verify that the partner can access the dashboard and
+the functionality associated with the assigned role.
 
-For an Authentication Partner, the dashboard should
-display the applicable services:
-
-- Partner Certificate
-- Policies
-- Authentication Services
-
-Logout and login again to verify that the assigned role
-and partner registration persist.
-
-## 25. End-to-End Registration Workflow
-
-```mermaid
-flowchart TD
-    A[PMP Self-Registration] --> B[Keycloak User Profile]
-    B --> C[Native Registration Validation]
-    C --> D[MOSIP Custom Registration SPI]
-    D --> E[Automatic Partner Role Assignment]
-    E --> F[Authentication and Token Generation]
-    F --> G[PMS Partner Registration]
-    G --> H[(MOSIP PMS Database)]
-    H --> I[Successful PMP Login]
-    I --> J[PMP Dashboard]
-```
-
-## 26. SPI Deployment Architecture
-
-```mermaid
-flowchart TD
-    A[Workstation Java Source] --> B[Keycloak 26 Dependencies]
-    B --> C[Compile Custom SPI]
-    C --> D[SPI JAR]
-    D --> E[Kubernetes ConfigMap]
-    E --> F[Keycloak StatefulSet Volume Mount]
-    F --> G[Keycloak Providers Directory]
-    G --> H[Custom Registration Flow]
-    H --> I[Automatic Partner Role Assignment]
-```
-
-## 27. User Profile JSON Configuration Workflow
-
-```mermaid
-flowchart TD
-    A[Existing Keycloak User Profile JSON] --> B[Back Up Original JSON]
-    B --> C[Create Additional MOSIP Attributes JSON]
-    C --> D[Merge JSON Using jq]
-    D --> E[Validate Final JSON]
-    E --> F[Apply Complete Merged JSON]
-    F --> G[Verify Registration Fields]
-```
-
-## 28. Troubleshooting
-
-| Issue | Possible Cause | Resolution |
-|---|---|---|
-| File not found | Incorrect working directory | Execute cd and pwd before commands |
-| JSON syntax error | Invalid commas or brackets | Generate final JSON using jq |
-| Duplicate attributes | Existing MOSIP attributes | Verify attribute names before merging |
-| Default fields missing | Original JSON replaced incorrectly | Restore original JSON and merge again |
-| Registration fields missing | User Profile configuration not saved | Verify Attributes tab |
-| Partner dropdown missing | Incorrect options configuration | Verify options validator |
-| Registration page reloads | SPI validation failure | Verify HTML field names |
-| Password fields cleared | Registration rejected | Check invalid_registration logs |
-| Compilation failure | Incorrect Java version or dependencies | Verify Java 21 and libraries |
-| SPI not visible | Missing JAR or provider configuration | Verify mount and service provider file |
-| Role not assigned | Incorrect client ID | Verify MOSIP_PMP_CLIENT_ID |
-| Role not assigned | Custom execution disabled | Set execution to Required |
-| Role not assigned | Incorrect registration flow binding | Bind mosip-registration |
-| PMP returns 403 | Missing role or authorization issue | Verify role mapping and token |
-| Partner record missing | PMS registration failure | Verify PMS logs |
-| Policy group mandatory | Missing required policy group | Verify PMS onboarding configuration |
-| Updated JAR not loaded | ConfigMap subPath mount | Restart StatefulSet |
-| KC-SERVICES0047 | Internal SPI warning | Expected warning; retest on upgrades |
-
-## 29. Rollback Procedure
-
-### 29.1. Disable Custom Registration Execution
-
-**Execution location:** Keycloak Admin Console
-
-Navigate to:
+Expected final result:
 
 ```text
-Authentication → Flows → mosip-registration
+Partner registration       : PASSED
+Automatic role assignment  : PASSED
+PMS partner registration   : PASSED
+PMP login                  : PASSED
+Dashboard access           : PASSED
 ```
 
-Set:
+Record the actual result for each approved partner type.
+
+Before production use, also verify existing users,
+invalid partner types, password validation, CAPTCHA,
+email verification and unrelated MOSIP applications.
+
+---
+
+## 11. Revert to Previous Configuration
+
+If the new SPI implementation causes unexpected issues,
+restore the previous configuration.
+
+Execution location: Ubuntu WSL terminal.
+
+```bash
+cd ~/mosip-keycloak26-registration
+```
+
+Execute:
+
+```bash
+./revert.sh
+```
+
+Enter the Keycloak deployment client secret.
+
+Review the target environment and backup directory.
+
+When prompted, enter:
 
 ```text
-MOSIP Partner Role Assignment: Disabled
+REVERT
 ```
 
-### 29.2. Restore Original Registration Flow
-
-**Execution location:** Keycloak Admin Console
-
-Bind the original registration flow.
-
-### 29.3. Restore Previous StatefulSet Revision
-
-**Execution location:** Workstation
-
-**Working directory:** ~/keycloak26-pmp-registration
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-Check the rollout history:
-
-```bash
-kubectl rollout history statefulset/keycloak \
-  -n keycloak26
-```
-
-Identify the revision before the custom SPI patch.
-
-Enter the actual revision number:
-
-```bash
-read -rp "Enter previous StatefulSet revision: " PREVIOUS_REVISION
-```
-
-Restore the revision:
-
-```bash
-kubectl rollout undo statefulset/keycloak \
-  -n keycloak26 \
-  --to-revision="$PREVIOUS_REVISION"
-```
-
-Monitor the rollout:
-
-```bash
-kubectl rollout status statefulset/keycloak \
-  -n keycloak26 \
-  --timeout=600s
-```
-
-If restoring an earlier revision that still references
-the SPI ConfigMap, restore the corresponding backed-up
-JAR as well. StatefulSet rollback alone does not restore
-ConfigMap contents.
-
-### 29.4. Restore Previous SPI JAR if Required
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-BACKUP_DIR=$(cat backup/latest-backup-path.txt)
-```
-
-Verify the previous JAR exists:
-
-```bash
-ls -lh "$BACKUP_DIR/previous-spi.jar"
-```
-
-If the file exists and represents the required version:
-
-```bash
-kubectl create configmap mosip-keycloak26-spi \
-  -n keycloak26 \
-  --from-file=mosip-keycloak26-spi.jar="$BACKUP_DIR/previous-spi.jar" \
-  --dry-run=client \
-  -o yaml \
-  | kubectl apply -f -
-```
-
-Restart Keycloak to load the restored JAR:
-
-```bash
-kubectl rollout restart statefulset/keycloak \
-  -n keycloak26
-```
-
-```bash
-kubectl rollout status statefulset/keycloak \
-  -n keycloak26 \
-  --timeout=600s
-```
-
-Do not enable a previous SPI version if it is known
-to have registration validation issues.
-
-### 29.5. Remove SPI ConfigMap for Complete Removal
-
-Verify that the StatefulSet no longer references the
-custom ConfigMap:
-
-```bash
-kubectl get statefulset keycloak \
-  -n keycloak26 \
-  -o json \
-  | jq '
-    .spec.template.spec.volumes[]?
-    | select(
-        .configMap.name == "mosip-keycloak26-spi"
-      )
-  '
-```
-
-Only if no references remain, delete the ConfigMap:
-
-```bash
-kubectl delete configmap mosip-keycloak26-spi \
-  -n keycloak26
-```
-
-### 29.6. Restore Original User Profile JSON
-
-**Execution location:** Workstation
-
-**Working directory:** ~/keycloak26-pmp-registration
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-```bash
-cat backup/user-profile-original.json
-```
-
-Copy the complete original JSON.
-
-**Execution location:** Keycloak Admin Console
-
-Navigate to:
+Expected output:
 
 ```text
-mosip → Realm settings → User profile → JSON editor
+==========================================
+MOSIP SPI Revert Procedure
+==========================================
+
+Restoring original registration flow
+Restoring original User Profile JSON
+Restoring original StatefulSet
+
+statefulset rolling update complete
+
+==========================================
+REVERT COMPLETED SUCCESSFULLY
+==========================================
+
+Original registration flow : RESTORED
+Original User Profile      : RESTORED
+Original StatefulSet       : RESTORED
+SPI ConfigMap              : REMOVED
+Keycloak connectivity      : PASSED
+
+==========================================
 ```
 
-Replace the complete JSON with the backed-up original JSON.
+Verify that existing MOSIP applications can
+authenticate successfully.
 
-Click Save.
+The original backup files are retained.
 
-> **Note:** Removing the custom SPI restores native
-> Keycloak registration behavior but removes automatic
-> MOSIP partner role assignment.
->
-> This rollback does not automatically remove users,
-> assigned roles or PMS records created during testing.
+Users and PMS records created after installation
+are not automatically removed.
 
-## 30. Final Project Directory Structure
+If the automation client was disabled after installation,
+an authorized administrator must re-enable it or restore
+its approved access before executing revert.sh.
 
-**Execution location:** Workstation
+---
 
-**Working directory:** ~/keycloak26-pmp-registration
+## 12. Publish to GitHub
 
-```bash
-cd ~/keycloak26-pmp-registration
-
-find . -maxdepth 3 -type f \
-  -not -path './libs/*' \
-  -not -path './reference/*' \
-  -not -path './.git/*' \
-  | sort
-```
-
-Expected project structure:
-
-```text
-keycloak26-pmp-registration/
-├── README.md
-├── .gitignore
-├── config/
-│   ├── mosip-registration-attributes.json
-│   ├── user-profile-final.json
-│   └── keycloak-libraries.txt
-├── backup/
-│   ├── user-profile-original.json
-│   ├── latest-backup-path.txt
-│   └── pre-spi-<timestamp>/
-├── libs/
-│   └── Keycloak dependency JARs
-├── manifests/
-│   ├── spi-patch.yaml
-│   └── mosip-keycloak26-spi-configmap.yaml
-├── reference/
-│   └── keycloak/
-├── src/
-│   └── main/
-│       ├── java/
-│       │   └── info/mosip/keycloak/provider/
-│       │       └── CustomRegistrationProfile.java
-│       └── resources/
-│           └── META-INF/services/
-│               └── org.keycloak.authentication.FormActionFactory
-└── target/
-    └── mosip-keycloak26-spi-v2.jar
-```
-
-## 31. GitHub Repository Configuration
-
-Publish the following files:
-
-```text
-README.md
-.gitignore
-config/mosip-registration-attributes.json
-manifests/spi-patch.yaml
-src/main/java/info/mosip/keycloak/provider/CustomRegistrationProfile.java
-src/main/resources/META-INF/services/org.keycloak.authentication.FormActionFactory
-```
-
-Review environment-specific JSON files before publishing.
-
-### 31.1. Create .gitignore
-
-**Execution location:** Workstation
-
-**Working directory:** ~/keycloak26-pmp-registration
-
-```bash
-cd ~/keycloak26-pmp-registration
-```
-
-If this is a new standalone project, create:
+### 12.1 Create .gitignore
 
 ```bash
 cat > .gitignore <<'EOF'
+environment.env
 backup/
-libs/
-reference/
-target/
-classes/
-classes-*/
-config/user-profile-final.json
-config/keycloak-libraries.txt
-manifests/mosip-keycloak26-spi-configmap.yaml
+release/
+project/
+legacy-keycloak/
 *.log
 *.kubeconfig
-kubeconfig
 .env
 EOF
 ```
 
-If the repository already contains a .gitignore file,
-merge these entries instead of overwriting it.
+### 12.2 Create Environment Template
 
-Do not publish credentials, client secrets, authentication
-tokens, sensitive backups or unredacted realm exports.
+```bash
+cp environment.env environment.env.example
+```
 
-## 32. Validation Checklist
+Replace environment-specific values in the example
+file with placeholders.
 
-- [x] Keycloak 26.7.4 deployment.
-- [x] MOSIP registration attributes configured.
-- [x] Six partner types available.
-- [x] Custom SPI compiled.
-- [x] Custom SPI deployed.
-- [x] JAR checksums verified.
-- [x] Custom registration flow configured.
-- [x] Authentication Partner registration successful.
-- [x] Automatic AUTH_PARTNER role assignment.
-- [x] Automatic PMS database registration.
-- [x] Successful PMP login.
-- [x] PMP dashboard access.
-- [ ] Credential Partner registration testing.
-- [ ] Device Provider registration testing.
-- [ ] FTM Provider registration testing.
-- [ ] ABIS Partner registration testing.
-- [ ] SDK Partner registration testing.
-- [ ] Existing migrated user regression testing.
-- [ ] Unauthorized role assignment rejection testing.
-- [ ] Other MOSIP client regression testing.
-- [ ] Post-registration partnerType modification testing.
+Do not include internal hostnames, passwords,
+client secrets or Kubernetes credentials.
 
-## 33. Final Result
+### 12.3 Repository Structure
 
-| Validation | Status |
-|---|---|
-| MOSIP registration fields | Passed |
-| Custom SPI deployment | Passed |
-| Authentication Partner registration | Passed |
-| Automatic role assignment | Passed |
-| PMS database registration | Passed |
-| PMP login | Passed |
-| PMP dashboard access | Passed |
-| Remaining partner types | Pending UAT |
-| Docker image rebuild | Not required |
-| Helm chart modification | Not required |
-| Manual role assignment | Not required |
-| Manual database insertion | Not required |
+The published repository contains only:
 
-## 34. Important Notes
+```text
+mosip-keycloak26-registration/
+│
+├── README.md
+├── environment.env.example
+├── common.sh
+├── install.sh
+├── revert.sh
+└── .gitignore
+```
 
-- Execute commands from the working directory specified
-  in each section.
-- Verify the Kubernetes context before making changes.
-- Always back up the complete original User Profile JSON.
-- Merge only the additional MOSIP attributes.
-- Apply the complete merged JSON to the Keycloak JSON editor.
-- Preserve existing default attributes and groups.
-- Use the exact validated Java source for tested releases.
-- Verify the approved permissions of all self-registration roles.
-- Complete all remaining functional and security tests.
-- Preserve the StatefulSet patch during future Helm upgrades.
-- Retest the custom SPI during Keycloak upgrades.
-- Schedule Keycloak rollouts during an approved maintenance window.
+The following directories are automatically generated
+during installation:
 
-## 35. Conclusion
+```text
+legacy-keycloak/
+project/
+release/
+backup/
+```
 
-MOSIP PMP self-registration has been successfully restored
-in Keycloak 26.7.4 using User Profile JSON configuration
-and a custom Service Provider Interface (SPI).
+### 12.4 Future Installation
 
-The Authentication Partner end-to-end test confirmed:
+For a new environment, clone the published repository:
 
-- Successful user registration in Keycloak.
-- Automatic partner role assignment.
-- Automatic partner registration in the PMS database.
-- Successful PMP login and dashboard access.
+```bash
+git clone \
+https://github.com/YOUR-ORG/mosip-keycloak26-registration.git
+```
 
-The implementation was completed without rebuilding the
-Docker image, modifying Helm charts, manually assigning
-roles or manually inserting database records.
+Navigate to the project directory:
 
-## References
+```bash
+cd mosip-keycloak26-registration
+```
 
-- [MOSIP Keycloak Repository](https://github.com/mosip/keycloak)
-- [MOSIP Keycloak v1.2.0.1](https://github.com/mosip/keycloak/tree/v1.2.0.1)
-- [Keycloak Server Administration Guide](https://www.keycloak.org/docs/latest/server_admin/)
-- [Keycloak Server Developer Guide](https://www.keycloak.org/docs/latest/server_development/)
-- [MOSIP Partner Management Services](https://github.com/mosip/partner-management-services)
+Prepare the environment configuration:
+
+```bash
+cp environment.env.example environment.env
+
+nano environment.env
+```
+
+Complete the prerequisites and Keycloak API access
+configuration described in this guide.
+
+Execute:
+
+```bash
+chmod +x *.sh
+
+./install.sh
+```
+
+To restore the previous configuration:
+
+```bash
+./revert.sh
+```
+
+No manual Java source creation, Maven configuration,
+SPI compilation, User Profile modification or
+registration flow creation is required.
+
+---
+
+## 13. References
+
+### MOSIP
+
+- https://github.com/mosip/keycloak
+- https://github.com/mosip/keycloak/tree/v1.2.0.1
+- https://github.com/mosip/partner-management-services
+- https://github.com/mosip/mosip-config
+- https://docs.mosip.io/
+
+### Keycloak
+
+- https://www.keycloak.org/docs/latest/server_development/
+- https://www.keycloak.org/docs/latest/server_admin/
+- https://www.keycloak.org/docs-api/latest/rest-api/index.html
+
+### Kubernetes
+
+- https://kubernetes.io/docs/concepts/configuration/configmap/
+- https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/
+
+---
+
+## 14. Conclusion
+
+This implementation provides an automated approach
+for supporting MOSIP PMP partner registration with
+Keycloak 26.7.4.
+
+The installation script automatically generates the
+required source code, builds the SPI, backs up existing
+configuration, deploys the SPI and configures Keycloak.
+
+The revert script restores the previous configuration
+using the generated backups.
+
+The implementation avoids Docker image rebuilds,
+Helm chart modifications, manual partner role
+assignment and manual PMS database insertion.
+
+Complete functional, compatibility, security and
+rollback testing before production adoption.
