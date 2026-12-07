@@ -233,48 +233,6 @@ so that the provider is loaded.
 > are handled by the existing PMS application and Keycloak
 > authentication mechanisms respectively.
 
----
-
-### 7. Validation Status
-
-| Functionality | Status |
-|---------------|--------|
-| PMP Registration | Successful |
-| Keycloak User Creation | Successful |
-| Automatic AUTH_PARTNER Role Assignment | Successful |
-| PMS Database Registration | Successful |
-| PMP Login and Dashboard Access | Successful |
-| Custom Attributes Display in Details Tab | Verified |
-| Custom Attributes Through Admin API | Pending Verification |
-| Active Keycloak Session | Pending Verification |
-| Other Partner Types | Pending Testing |
-
----
-
-### 8. Conclusion
-
-The existing MOSIP PMS/PMP functionality is compatible with
-Keycloak 26.7.4 for the tested Authentication Partner registration flow.
-
-The major changes are implemented on the Keycloak side through
-Declarative User Profile configuration and a Keycloak 26-compatible
-custom registration SPI.
-
-The User Profile JSON manages custom registration attributes,
-while the SPI handles automatic partner role assignment.
-
-The existing PMS application continues to handle partner onboarding
-and database registration without requiring application source code
-changes or database schema modifications.
-
-No Docker image rebuild, Helm chart modification, manual role assignment
-or manual database insertion is required for the tested implementation.
-
-Further attribute, session, security and partner-type verification
-is required before production deployment.
-
----
-
 ### References
 
 - [MOSIP Legacy Keycloak Repository](https://github.com/mosip/keycloak/tree/v1.2.0.1)
