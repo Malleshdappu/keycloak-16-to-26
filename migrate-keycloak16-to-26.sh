@@ -53,6 +53,8 @@ jq -e '.realm == "mosip" and (.clients | type == "array")' \
 
 TMP=$(mktemp -d)
 
+echo "Temporary working directory: $TMP"
+
 cleanup() {
   unset ADMIN_PASSWORD TOKEN AUTH_RESPONSE
   rm -rf "$TMP"
@@ -322,32 +324,56 @@ if [[ "$REALM_EXISTS" == "false" ]]; then
     )
   ' "$DIR/mosip-realm.json" > "$TMP/realm.json"
 
-  # Embed all exported users, including service accounts
+# Embed all exported users, including service accounts
 
-  jq -e --slurpfile u "$TMP/users.json" '
-    .realm = "mosip" |
-    .users = $u[0].users
-  ' "$TMP/realm.json" > "$TMP/import.json"
+jq -e --slurpfile u "$TMP/users.json" '
+  .realm = "mosip" |
+  .users = $u[0].users
+' "$TMP/realm.json" > "$TMP/import.json"
 
-  # Generate reviewable migration artifacts
+# Generate reviewable migration artifacts
 
-  cp "$TMP/realm.json" "$DIR/mosip-realm-kc26.json"
-  cp "$TMP/users.json" "$DIR/mosip-users-kc26.json"
+cp "$TMP/realm.json" "$DIR/mosip-realm-kc26.json"
+cp "$TMP/users.json" "$DIR/mosip-users-kc26.json"
+cp "$TMP/import.json" "$DIR/mosip-import-kc26.json"
 
-  diff -u \
-    <(jq -S . "$DIR/mosip-realm.json") \
-    <(jq -S . "$TMP/realm.json") \
-    > "$DIR/realm-changes.diff" || test "$?" -eq 1
+diff -u \
+  <(jq -S . "$DIR/mosip-realm.json") \
+  <(jq -S . "$TMP/realm.json") \
+  > "$DIR/realm-changes.diff" || test "$?" -eq 1
 
-  chmod 600 \
-    "$DIR/mosip-realm-kc26.json" \
-    "$DIR/mosip-users-kc26.json" \
-    "$DIR/realm-changes.diff"
+# Secure generated migration files
+
+chmod 600 \
+  "$DIR/mosip-realm-kc26.json" \
+  "$DIR/mosip-users-kc26.json" \
+  "$DIR/mosip-import-kc26.json" \
+  "$DIR/realm-changes.diff"
+
+echo
+echo "=============================================="
+echo "Temporary Migration Files"
+echo "=============================================="
+echo "Temporary directory : $TMP"
+echo "Prepared realm      : $TMP/realm.json"
+echo "Merged users        : $TMP/users.json"
+echo "Actual import file  : $TMP/import.json"
+
+echo
+echo "=============================================="
+echo "Generated Migration Review Files"
+echo "=============================================="
+echo "$DIR/mosip-realm-kc26.json"
+echo "$DIR/mosip-users-kc26.json"
+echo "$DIR/mosip-import-kc26.json"
+echo "$DIR/realm-changes.diff"
+echo "=============================================="
 
   echo
   echo "Prepared migration files:"
   echo "$DIR/mosip-realm-kc26.json"
   echo "$DIR/mosip-users-kc26.json"
+  echo "$DIR/mosip-import-kc26.json"
   echo "$DIR/realm-changes.diff"
 
   echo
