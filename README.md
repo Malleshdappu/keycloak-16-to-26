@@ -242,7 +242,34 @@ Example:
 
 Enter the Keycloak administrator username and password when prompted.
 
-Review the generated `realm-changes.diff` before confirming the import.
+## Generated Migration Review Files
+
+During the Keycloak 16 to Keycloak 26 migration, the script generates temporary migration files and persistent review files to ensure transparency, compatibility verification, and troubleshooting.
+
+### Temporary Migration Files
+
+The script creates a temporary working directory using `mktemp -d`.
+
+| File | Description |
+| --- | --- |
+| `$TMP/realm.json` | Modified realm configuration prepared for Keycloak 26 compatibility. |
+| `$TMP/users.json` | Combined user records from the Keycloak 16 user export files. |
+| `$TMP/import.json` | Final migration payload containing the prepared realm, clients, normal users and service accounts. |
+
+The `$TMP/import.json` file is the actual file used to import the MOSIP realm into Keycloak 26 through the Admin REST API.
+
+The temporary directory location is displayed during script execution. All temporary files are automatically removed when the script exits.
+
+### Generated Review Files
+
+The following files are retained in the export directory for manual review, auditing and troubleshooting.
+
+| File | Description |
+| --- | --- |
+| `mosip-realm-kc26.json` | Copy of the modified realm configuration prepared for Keycloak 26. |
+| `mosip-users-kc26.json` | Copy of the merged user records, including normal users and service accounts. |
+| `mosip-import-kc26.json` | Copy of the final JSON payload used for realm migration. |
+| `realm-changes.diff` | Displays the differences between the original Keycloak 16 realm and the prepared Keycloak 26 realm. |
 
 **Expected output:**
 
