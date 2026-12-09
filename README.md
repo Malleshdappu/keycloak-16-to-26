@@ -152,34 +152,6 @@ kubectl exec -n keycloak26 keycloak-0 -- /opt/keycloak/bin/kc.sh --version
 ```text
 Keycloak 26.7.4
 ```
-### 2.4 Copy existing Keycloak client secrets
-
-Copy the existing `keycloak-client-secrets` secret from the
-`keycloak` namespace to the new `keycloak26` namespace.
-
-```bash
-kubectl get secret keycloak-client-secrets -n keycloak -o json \
-  | jq 'del(.metadata.namespace,
-            .metadata.resourceVersion,
-            .metadata.uid,
-            .metadata.creationTimestamp,
-            .metadata.managedFields,
-            .metadata.ownerReferences,
-            .metadata.annotations."kubectl.kubernetes.io/last-applied-configuration")
-        | .metadata.namespace = "keycloak26"' \
-  | kubectl apply -f -
-```
-
-Verify the copied secret:
-
-```bash
-kubectl get secret keycloak-client-secrets -n keycloak26
-```
-
-> **Note:** Retain the existing secret in the `keycloak`
-> namespace to support existing MOSIP services and rollback.
-> Ensure the imported Keycloak client credentials match
-> the existing Kubernetes client secrets.
 
 ## Step 3: Disable existing Keycloak 16
 
