@@ -14,11 +14,86 @@ Keycloak 26 will be deployed in a separate namespace with a separate database to
 - Keycloak administrator credentials.
 - Access to the MOSIP infrastructure repository.
 
+
 ## Step 1: Backup existing Keycloak
 
-Take a backup of the existing Keycloak secrets, realms, users and PostgreSQL database.
+Take a backup of the existing Keycloak secrets, realms, users and PostgreSQL database before proceeding with the migration.
 
-Follow the existing [MOSIP IAM documentation](https://github.com/mosip/mosip-infra/tree/v1.2.1.1/deployment/v3/external/iam) for exporting Keycloak realms, users and secrets.
+### 1.1 Verify the Total User Count in Keycloak 16
+
+Before exporting the Keycloak realm and users, identify the total number of users available in the `mosip` realm. This count is used as a reference when configuring the `usersPerFile` parameter during the export process and for post-migration verification.
+
+Access the existing Keycloak pod:
+
+```bash
+kubectl exec -it -n keycloak statefulset/keycloak -- bash
+```
+
+> **Note:** All the following commands in this subsection must be executed inside the Keycloak pod.
+
+Set the Keycloak Admin CLI path:
+
+```bash
+export KCADM=/opt/bitnami/keycloak/bin/kcadm.sh
+ls -l "$KCADM"
+```
+
+Authenticate with Keycloak 16 using a temporary configuration file under `/tmp` to avoid home-directory permission issues.
+
+```bash
+$KCADM config credentials \
+  --server http://localhost:8080/auth \
+  --realm master \
+  --user admin \
+  --config /tmp/kcadm.config
+```
+
+Enter the Keycloak administrator password when prompted.
+
+Retrieve the total user count in the `mosip` realm:
+
+```bash
+$KCADM get users/count -r mosip \
+  --config /tmp/kcadm.config
+```
+
+**Example output:**
+
+```text
+384
+```
+
+Record this count for the export process and post-migration validation.
+
+Remove the temporary authentication configuration file:
+
+```bash
+rm -f /tmp/kcadm.config
+```
+
+Exit from the Keycloak pod:
+
+```bash
+exit
+```
+
+### 1.2 Export Keycloak Realms and Users
+
+Follow the existing [MOSIP IAM Export documentation](https://github.com/mosip/mosip-infra/tree/v1.2.1.1/deployment/v3/external/iam#export) for exporting Keycloak realms, users and secrets.
+
+While configuring the `KEYCLOAK_EXTRA_ARGS` environment variable, specify the required number of users per export file using the following parameter:
+
+```text
+-Dkeycloak.migration.usersPerFile=<NUMBER-OF-USERS-PER-FILE>
+```
+
+For example, based on the user count identified in the previous step:
+
+```text
+-Dkeycloak.migration.usersPerFile=384
+```
+
+> **Note:** The `usersPerFile` parameter specifies the number of user records per exported JSON file, not the maximum number of users to export. Exported records may also include service accounts.
 
 Create a backup directory:
 
@@ -35,7 +110,11 @@ keycloak16-bkp/
 └── mosip-users-1.json
 ```
 
-Also, back up the existing Gateway and VirtualService configurations.
+> **Important:** The current migration script expects exactly two user export files. Verify the generated file count before proceeding with the migration.
+
+### 1.3 Backup Gateway and VirtualService Configurations
+
+Back up the existing Gateway and VirtualService configurations for rollback purposes.
 
 ```bash
 kubectl get gateway keycloak -n keycloak -o yaml > keycloak16-gateway.yaml
@@ -159,7 +238,7 @@ Once Keycloak 26 is successfully installed, verify its Gateway and VirtualServic
 
 ```bash
 kubectl get gateway,virtualservice -n keycloak26
-kubectl scale statefulset keycloak -n keycloak --replicas=0
+kubectl scale statefulset keycloak keycloak-postgresql -n keycloak --replicas=0
 ```
 
 > **Note:** If Keycloak is running as a Deployment, use `deployment` instead of `statefulset`.
