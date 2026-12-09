@@ -1,58 +1,140 @@
-# Keycloak 16 to Keycloak 26 Migration with Automated Authorization Policy Compatibility
+# Keycloak 16 to 26 Migration with Authorization Policy Compatibility
 
 ## Overview
 
-This guide provides step-by-step instructions to migrate Keycloak 16 to Keycloak 26.7.4 in a MOSIP environment.
+This guide provides step-by-step instructions to migrate Keycloak 16
+to Keycloak 26.7.4 in an existing MOSIP 1.2.x environment.
 
-The migration script automatically converts legacy JavaScript authorization policies into Keycloak 26-compatible script providers without removing existing policies or dependent permissions.
+The migration script automatically converts legacy JavaScript
+authorization policies into Keycloak 26-compatible providers
+without removing existing policies or dependent permissions.
 
 ### Key Features
 
-- Automated authorization policy identification across multiple clients.
+- Automated authorization policy conversion.
+- Support for multiple clients and authorization policies.
 - Automatic provider JAR and Kubernetes Secret creation.
 - Preserve existing authorization policies and permissions.
 - No Docker image rebuild.
 - No Helm chart source code changes.
+- No Python dependency.
 - Use existing MOSIP installation scripts.
-- Support custom Kubernetes namespaces.
-- Migration using the actual IAM URL.
+- Retain the existing IAM URL.
 - Retain the existing Keycloak deployment and database for rollback.
 
 ---
 
-## Step 1: Prerequisites
+## Step 1: Backup Existing Keycloak 16
 
-Ensure the following Keycloak backup files are available:
+### 1.1 Export Keycloak Realm and Users
+
+Follow the existing MOSIP documentation to export the Keycloak 16
+realm and users.
+
+[MOSIP Keycloak Export Procedure](https://github.com/mosip/mosip-infra/tree/v1.2.1.1/deployment/v3/external/iam)
+
+Before exporting, verify the existing user count in the `mosip`
+realm through the Keycloak Admin Console.
+
+> Perform the export during a maintenance window if it requires
+> restarting the existing Keycloak pod.
+
+### 1.2 Create a Backup Directory
+
+Create a directory to store the exported realm and user JSON files.
+
+```bash
+umask 077
+mkdir -p ~/keycloak16-bkp
+cd ~/keycloak16-bkp
+export BACKUP_DIR="$(pwd)"
+```
+
+Copy the exported JSON files into the backup directory.
+
+Provide the directory path where the exported files are available:
+
+```bash
+read -erp "Enter exported files directory path: " EXPORT_DIR
+
+cp -n "$EXPORT_DIR/mosip-realm.json" \
+  "$EXPORT_DIR"/mosip-users-*.json \
+  "$BACKUP_DIR/"
+```
+
+If the exported files are already available in the backup directory,
+skip the copy command.
+
+Use a fresh backup directory to avoid mixing old and new exports.
+
+Verify the files:
+
+```bash
+ls -lh "$BACKUP_DIR"
+```
+
+Expected files:
+
+```text
+mosip-realm.json
+mosip-users-0.json
+mosip-users-1.json
+```
+
+The number of user backup files may vary depending on the environment.
+The migration script automatically identifies all consecutively
+numbered user export files.
+
+### 1.3 Download the Migration Script
+
+Download the following migration script:
+
+[migrate-keycloak16-to-26-authz.sh](./migrate-keycloak16-to-26-authz.sh)
+
+Place the downloaded script in the backup directory.
+
+If the script is downloaded to another location, provide its path:
+
+```bash
+read -erp "Enter downloaded migration script path: " SCRIPT_PATH
+
+cp "$SCRIPT_PATH" "$BACKUP_DIR/"
+```
+
+Navigate to the backup directory:
+
+```bash
+cd "$BACKUP_DIR"
+ls -lh
+```
+
+Expected directory structure:
 
 ```text
 keycloak16-bkp/
 ├── mosip-realm.json
 ├── mosip-users-0.json
 ├── mosip-users-1.json
-└── migrate-keycloak26-simple-updated.sh
+└── migrate-keycloak16-to-26-authz.sh
 ```
 
-The migration script automatically identifies all numbered user backup files.
+### 1.4 Install Required Dependencies
 
-Install the required dependencies:
+Ensure kubectl and Helm are available in your terminal.
+
+Install the following dependencies if required:
 
 ```bash
 sudo apt install -y jq curl zip unzip
 ```
 
-Navigate to the backup directory:
+Provide execution permission:
 
 ```bash
-cd keycloak16-bkp/
+chmod +x migrate-keycloak16-to-26-authz.sh
 ```
 
-Set the required environment variables:
-
-```bash
-export BACKUP_DIR="$(pwd)"
-export NS=keycloak26-new
-export IAM_URL=https://iam.dstsandbox.mosip.net/auth
-```
+### 1.5 Configure Environment Variables
 
 Verify the Kubernetes context:
 
@@ -60,23 +142,60 @@ Verify the Kubernetes context:
 kubectl config current-context
 ```
 
-> Update the namespace and IAM URL according to your environment.
-> Ensure the target namespace does not contain an existing Keycloak deployment.
+Provide the existing Keycloak namespace:
+
+```bash
+read -rp "Enter existing Keycloak namespace [keycloak]: " OLD_NS
+export OLD_NS="${OLD_NS:-keycloak}"
+```
+
+Provide the target Keycloak 26 namespace:
+
+```bash
+read -rp "Enter target Keycloak namespace [keycloak26]: " NS
+export NS="${NS:-keycloak26}"
+```
+
+Provide the existing IAM URL based on your environment:
+
+```bash
+read -rp "Enter IAM URL: " IAM_URL
+export IAM_URL="${IAM_URL%/}"
+```
+
+Example:
+
+```text
+Existing namespace: keycloak
+Target namespace: keycloak26
+IAM URL: https://iam.<environment-domain>/auth
+```
+
+Verify the selected configuration:
+
+```bash
+echo "Backup Directory: $BACKUP_DIR"
+echo "Existing Namespace: $OLD_NS"
+echo "Target Namespace: $NS"
+echo "IAM URL: $IAM_URL"
+```
+
+> Ensure the target namespace is different from the existing
+> Keycloak namespace and does not contain an existing Keycloak
+> deployment.
+>
+> Use the same terminal and namespace throughout the migration.
 
 ---
 
 ## Step 2: Prepare Authorization Policies
 
-Provide execution permission to the migration script:
+Execute the migration script in prepare mode:
 
 ```bash
-chmod +x migrate-keycloak26-simple-updated.sh
-```
+cd "$BACKUP_DIR"
 
-Execute:
-
-```bash
-./migrate-keycloak26-simple-updated.sh prepare "$BACKUP_DIR" "$NS"
+./migrate-keycloak16-to-26-authz.sh prepare "$BACKUP_DIR" "$NS"
 ```
 
 Review the generated files and enter `CREATE` when prompted.
@@ -84,113 +203,79 @@ Review the generated files and enter `CREATE` when prompted.
 The script automatically performs the following operations:
 
 - Validates the realm and user backup files.
-- Identifies legacy JavaScript authorization policies across all clients.
-- Converts policies to Keycloak 26-compatible providers.
-- Preserves existing policies and dependent permissions.
+- Identifies legacy JavaScript policies across all clients.
+- Converts policies into Keycloak 26-compatible providers.
+- Preserves authorization policies and dependent permissions.
 - Generates the authorization provider JAR.
 - Creates the target namespace if required.
 - Creates the authorization provider Secret.
 
-### Generated Files
+### 2.1 Generated Files
 
 | File | Description |
 | --- | --- |
-| mosip-authz-policies.jar | Contains original JavaScript authorization policies |
+| mosip-authz-policies.jar | Contains the original JavaScript authorization policies |
 | mosip-realm-kc26.json | Keycloak 26-compatible realm configuration |
 | mosip-import-kc26.json | Combined realm and user import data |
-| policy-mapping.json | Original and converted authorization policy mapping |
-| realm-changes.diff | Differences between original and converted realm |
+| policy-mapping.json | Original and converted policy details |
+| realm-changes.diff | Changes between original and converted realm |
 
-### Verify the Authorization Provider Secret
+All generated files are stored in the existing backup directory.
+
+### 2.2 Verify the Authorization Provider Secret
 
 ```bash
 kubectl get secret mosip-authz-provider -n "$NS"
 ```
 
-Expected output:
+Expected output when JavaScript policies are present:
 
 ```text
 NAME                  TYPE     DATA
 mosip-authz-provider  Opaque   1
 ```
 
-> The authorization provider Secret contains the JAR required by Keycloak 26.
-> Do not delete this Secret after migration.
+### 2.3 Expected Completion Message
+
+```text
+AUTHORIZATION POLICY PREPARATION SUCCESSFUL
+
+NEXT STEP:
+Install Keycloak 26 using the existing MOSIP install.sh
+and values.yaml.
+```
+
+> If no legacy JavaScript policies are identified, the provider
+> JAR and Secret are not required. Skip the authorization-specific
+> configurations in values.yaml.
 
 ---
 
-## Step 3: Update the Existing values.yaml
+## Step 3: Update Existing MOSIP IAM Configuration
 
-Navigate to the existing IAM deployment directory in your cloned mosip-infra repository:
+Navigate to the IAM directory in your cloned mosip-infra repository.
+
+Use the respective branch or tag for your environment.
 
 ```bash
 cd mosip-infra/deployment/v3/external/iam/
+export IAM_DIR="$(pwd)"
 ```
 
-Update the existing `values.yaml` file:
-
-```bash
-vim values.yaml
-```
-
-### 3.1 Enable JavaScript Authorization Providers
-
-Add the following configuration under the existing `extraEnvVars` section:
-
-```yaml
-  - name: KC_FEATURES
-    value: "scripts"
-```
-
-### 3.2 Add Authorization Provider Volume
-
-Add the following configuration at the root level:
-
-```yaml
-extraVolumes:
-  - name: mosip-authz-provider
-    secret:
-      secretName: mosip-authz-provider
-```
-
-### 3.3 Mount the Authorization Provider JAR
-
-```yaml
-extraVolumeMounts:
-  - name: mosip-authz-provider
-    mountPath: /opt/keycloak/providers/mosip-authz-policies.jar
-    subPath: mosip-authz-policies.jar
-    readOnly: true
-```
-
-These configurations mount the JAR from the Kubernetes Secret into the Keycloak container.
-
-Retain the existing Keycloak 26 startup, database and resource configurations.
-
-> If these YAML sections already exist, append the required entries instead of creating duplicate sections.
->
-> If no legacy JavaScript policies are identified, omit the authorization provider volume and volume mount.
-
----
-
-## Step 4: Update the Existing install.sh
-
-Update the existing installation script:
+### 3.1 Update install.sh
 
 ```bash
 vim install.sh
 ```
 
-### 4.1 Update the Target Namespace
+Update the namespace:
 
 ```bash
-NS=keycloak26-new
+NS=keycloak26
 SERVICE_NAME=keycloak
 ```
 
-Use the same namespace provided during authorization policy preparation.
-
-### 4.2 Update Namespace Creation
+Ensure the namespace matches the target namespace selected in Step 1.
 
 Replace:
 
@@ -204,9 +289,10 @@ With:
 kubectl get ns "$NS" >/dev/null 2>&1 || kubectl create ns "$NS"
 ```
 
-This allows the installation script to reuse the namespace created during authorization policy preparation.
+This allows the installation script to reuse the namespace created
+during authorization policy preparation.
 
-### 4.3 Verify the Helm Installation Configuration
+Update the Helm installation command:
 
 ```bash
 helm -n "$NS" install "$SERVICE_NAME" mosip/keycloak \
@@ -221,21 +307,121 @@ helm -n "$NS" install "$SERVICE_NAME" mosip/keycloak \
 
 Retain the remaining existing installation configurations.
 
-> If the existing Keycloak instance is using the same IAM hostname,
-> temporarily skip the Istio addons installation block until the Gateway cutover.
+> Temporarily comment out the Istio addons installation block
+> to avoid routing conflicts with the existing IAM hostname.
+> The Istio addons will be installed during Step 5.
+
+### 3.2 Update values.yaml
+
+```bash
+vim values.yaml
+```
+
+Add or update the following Keycloak 26 startup configurations:
+
+```yaml
+command:
+  - /opt/keycloak/bin/kc.sh
+
+args:
+  - start
+  - --http-enabled=true
+  - --http-relative-path=/auth
+```
+
+Update the existing `extraEnvVars` section:
+
+```yaml
+extraEnvVars:
+  - name: KC_DB
+    value: postgres
+
+  - name: KC_DB_URL
+    value: jdbc:postgresql://keycloak-postgresql:5432/bitnami_keycloak
+
+  - name: KC_DB_USERNAME
+    value: bn_keycloak
+
+  - name: KC_DB_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: keycloak-postgresql
+        key: password
+
+  - name: KC_BOOTSTRAP_ADMIN_USERNAME
+    value: admin
+
+  - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: keycloak
+        key: admin-password
+
+  - name: KC_HOSTNAME_STRICT
+    value: "false"
+
+  - name: KC_HTTP_ENABLED
+    value: "true"
+
+  - name: KC_HEALTH_ENABLED
+    value: "true"
+
+  - name: KC_PROXY_HEADERS
+    value: "xforwarded"
+
+  # Required when legacy JavaScript policies are converted
+  - name: KC_FEATURES
+    value: "scripts"
+```
+
+### 3.3 Add Authorization Provider Volume
+
+If legacy JavaScript policies were converted, add the following
+configuration at the root level of values.yaml:
+
+```yaml
+extraVolumes:
+  - name: mosip-authz-provider
+    secret:
+      secretName: mosip-authz-provider
+```
+
+### 3.4 Add Authorization Provider Volume Mount
+
+```yaml
+extraVolumeMounts:
+  - name: mosip-authz-provider
+    mountPath: /opt/keycloak/providers/mosip-authz-policies.jar
+    subPath: mosip-authz-policies.jar
+    readOnly: true
+```
+
+The above configurations mount the authorization provider JAR
+from the Kubernetes Secret into the Keycloak container.
+
+> Retain existing resource and storage configurations.
+>
+> Verify the database configuration according to your environment.
+> Keycloak 26 must use a fresh database in the new namespace.
+>
+> Do not connect Keycloak 26 to the existing Keycloak 16 database.
+>
+> Avoid duplicate YAML sections and do not use --optimized
+> startup for this approach.
 
 ---
 
-## Step 5: Install Keycloak 26
+## Step 4: Install Keycloak 26
 
 Execute the existing installation script:
 
 ```bash
+cd "$IAM_DIR"
 chmod +x install.sh
 ./install.sh
 ```
 
-### 5.1 Verify the Pods
+### 4.1 Verify the Pods
 
 ```bash
 kubectl get pods -n "$NS"
@@ -249,15 +435,7 @@ keycloak-0              1/1     Running
 keycloak-postgresql-0   1/1     Running
 ```
 
-### 5.2 Verify the PVC
-
-```bash
-kubectl get pvc -n "$NS"
-```
-
-Ensure the PostgreSQL PVC is in the `Bound` state and belongs to the new deployment.
-
-### 5.3 Verify the Keycloak Version
+### 4.2 Verify the Keycloak Version
 
 ```bash
 kubectl exec -n "$NS" keycloak-0 -- \
@@ -270,7 +448,9 @@ Expected output:
 Keycloak 26.7.4
 ```
 
-### 5.4 Verify the Authorization Provider JAR
+### 4.3 Verify the Authorization Provider JAR
+
+If JavaScript policies were converted:
 
 ```bash
 kubectl exec -n "$NS" keycloak-0 -- \
@@ -283,11 +463,10 @@ Expected file:
 mosip-authz-policies.jar
 ```
 
-### 5.5 Verify the Scripts Feature
+### 4.4 Verify the Scripts Feature
 
 ```bash
-kubectl exec -n "$NS" keycloak-0 -- \
-  printenv KC_FEATURES
+kubectl exec -n "$NS" keycloak-0 -- printenv KC_FEATURES
 ```
 
 Expected output:
@@ -298,14 +477,21 @@ scripts
 
 ---
 
-## Step 6: Configure the IAM Gateway
+## Step 5: Configure the IAM Gateway
 
-When using the existing IAM hostname, disable the existing Keycloak Gateway during the planned maintenance window.
+Once Keycloak 26 is running successfully, switch the existing
+IAM URL to the new Keycloak deployment.
 
-Back up the original Gateway selector:
+> Perform this step during a planned maintenance window.
+> Authentication may be temporarily interrupted until the
+> migration is completed.
+
+### 5.1 Save the Existing Gateway Selector
+
+Save the original Gateway selector for rollback:
 
 ```bash
-kubectl get gateway keycloak -n keycloak -o json \
+kubectl get gateway keycloak -n "$OLD_NS" -o json \
   | jq '[{
       op: "replace",
       path: "/spec/selector",
@@ -313,22 +499,41 @@ kubectl get gateway keycloak -n keycloak -o json \
     }]' > "$BACKUP_DIR/keycloak16-gateway-rollback.json"
 ```
 
-Disable the existing Gateway:
+### 5.2 Disable the Existing Keycloak Gateway
 
 ```bash
-kubectl patch gateway keycloak -n keycloak \
+kubectl patch gateway keycloak -n "$OLD_NS" \
   --type=merge \
   -p '{"spec":{"selector":{"istio":"ingressgateway-disabled"}}}'
 ```
 
-Install the new Istio addons if they were skipped during installation:
+Ensure no ingress workload uses the disabled selector.
+
+### 5.3 Install Keycloak 26 Istio Addons
+
+Navigate to the IAM directory:
+
+```bash
+cd "$IAM_DIR"
+```
+
+Extract the IAM hostname from the configured URL:
+
+```bash
+IAM_HOST="${IAM_URL#https://}"
+IAM_HOST="${IAM_HOST%%/*}"
+```
+
+Install the Istio addons:
 
 ```bash
 helm -n "$NS" install istio-addons chart/istio-addons \
-  --set keycloakExternalHost=iam.dstsandbox.mosip.net \
+  --set keycloakExternalHost="$IAM_HOST" \
   --set keycloakInternalHost="keycloak.$NS" \
   --set service=keycloak
 ```
+
+This assumes a standard HTTPS IAM hostname without a custom port.
 
 Verify the Gateway and VirtualService:
 
@@ -336,21 +541,25 @@ Verify the Gateway and VirtualService:
 kubectl get gateway,virtualservice -n "$NS"
 ```
 
-Verify the IAM URL:
+### 5.4 Verify the IAM URL
 
 ```bash
 curl -I "$IAM_URL/"
 ```
 
-Ensure the IAM URL routes exclusively to the new Keycloak 26 deployment.
+Access the Keycloak Admin Console using the existing IAM URL.
 
-> The existing Keycloak pods, database, PVCs and Secrets remain unchanged.
-> However, switching the Gateway affects external authentication traffic
-> until migration and application validation are completed.
+Confirm that the VirtualService routes exclusively to the new
+Keycloak 26 instance before starting the migration.
+
+> Do not delete or scale down the existing Keycloak deployment,
+> PostgreSQL database, PVCs or Secrets.
+>
+> Only the Gateway routing is switched at this stage.
 
 ---
 
-## Step 7: Migrate Realm, Users and Authorization Policies
+## Step 6: Migrate Realm, Users and Authorization Policies
 
 Navigate to the backup directory:
 
@@ -358,30 +567,31 @@ Navigate to the backup directory:
 cd "$BACKUP_DIR"
 ```
 
-Execute the migration script:
+Execute the migration script in migrate mode:
 
 ```bash
-./migrate-keycloak26-simple-updated.sh migrate \
+./migrate-keycloak16-to-26-authz.sh migrate \
   "$BACKUP_DIR" \
   "$NS" \
   "$IAM_URL"
 ```
 
-Enter `TARGET` to confirm the IAM routing.
+Enter `TARGET` when prompted to confirm the IAM routing.
 
-Provide the new Keycloak 26 administrator credentials.
+Provide the newly deployed Keycloak 26 administrator credentials.
 
-To retrieve the administrator password:
+If required, retrieve the administrator password privately:
 
 ```bash
 kubectl get secret keycloak -n "$NS" \
   -o jsonpath='{.data.admin-password}' | base64 -d
+
 echo
 ```
 
 Enter `MIGRATE` when prompted.
 
-The script automatically performs the following operations:
+The migration script automatically performs the following operations:
 
 - Verifies the target Keycloak version.
 - Verifies the authorization provider JAR.
@@ -390,14 +600,10 @@ The script automatically performs the following operations:
 - Imports clients, users and service accounts.
 - Verifies authorization policies and dependent permissions.
 
-> The script does not overwrite an existing MOSIP realm.
-> If the realm already exists, it performs verification only.
+> If the MOSIP realm already exists, the script performs
+> verification only. It does not overwrite the existing realm.
 
----
-
-## Step 8: Verify the Migration Results
-
-Expected successful output:
+### Expected Successful Output
 
 ```text
 ============================================================
@@ -405,11 +611,11 @@ Expected successful output:
 ============================================================
 
 [PASS] Keycloak version verified
-[PASS] Authorization provider verified
+[PASS] Mounted JAR checksums and provider registration verified
 [PASS] MOSIP realm and exported clients verified
 [PASS] Normal user identities and count verified
 [PASS] Service accounts verified
-[PASS] Authorization policies and permissions verified
+[PASS] Authorization policies, permissions and references verified
 
 Removed authorization policies during conversion: 0
 
@@ -418,11 +624,18 @@ Functional testing is still required.
 ============================================================
 ```
 
-### Verify Authorization Policies in the Admin Console
+If migration fails, review the failed stage and error message
+displayed by the script before retrying.
 
-Log in to the Keycloak Admin Console using the actual IAM URL.
+---
 
-Navigate to:
+## Step 7: Verify Authorization Policies
+
+Log in to the Keycloak 26 Admin Console.
+
+Navigate to the affected client.
+
+Example:
 
 ```text
 mosip
@@ -433,47 +646,142 @@ mosip
 
 Verify the following:
 
-- Default Resource
-- Default Policy
-- Default Permission
-- Policy enforcement mode
-- Decision strategy
-- Registered JavaScript provider
-- Associated policy references
+- Resources.
+- Authorization policies.
+- Authorization permissions.
+- Policy enforcement mode.
+- Decision strategy.
+- Associated policy references.
 
-Repeat the verification for other clients containing authorization policies.
+Use the Evaluate tab to verify actual authorization decisions.
+
+Repeat the verification for other clients containing
+authorization policies.
 
 ---
 
-## Step 9: Configure OpenID Client Scope
+## Step 8: Configure OpenID Client Scope
 
-If required for MOSIP compatibility, execute the existing OpenID configuration script:
+If required for MOSIP compatibility, configure the OpenID client
+scope to support AuthManager validation through the UserInfo endpoint.
+
+Download the existing `configure-openid-all-clients.sh` script
+and place it in the backup directory.
 
 ```bash
-chmod +x configure-openid-all-clients.sh
+cd "$BACKUP_DIR"
 
+chmod +x configure-openid-all-clients.sh
+```
+
+Execute:
+
+```bash
 ./configure-openid-all-clients.sh "$IAM_URL" mosip
 ```
 
+No Keycloak restart is required for this configuration.
+
 ---
 
-## Step 10: Functional Verification
+## Step 9: Update MOSIP ConfigMaps and Secrets
 
-Before switching all MOSIP application connectivity to Keycloak 26,
-verify the following:
+Perform this step during the planned MOSIP application cutover.
 
-- [ ] Keycloak Admin Console access
-- [ ] Existing user login
-- [ ] Client credentials authentication
-- [ ] Authorization policy evaluation
-- [ ] UserInfo endpoint
-- [ ] MOSIP custom themes
-- [ ] PMS/PMP login and registration
-- [ ] Custom SPI compatibility
-- [ ] MOSIP application authentication
+### 9.1 Update Keycloak Host ConfigMaps
 
-Update the required MOSIP ConfigMaps and Secrets only during the
-planned application cutover.
+Identify all namespaces containing the Keycloak host configuration:
+
+```bash
+kubectl get cm -A | grep keycloak-host
+```
+
+Update the following configuration keys:
+
+| Configuration | Existing Value | New Value |
+| --- | --- | --- |
+| keycloak-internal-host | keycloak.keycloak | keycloak.keycloak26 |
+| keycloak-internal-service-url | http://keycloak.keycloak/auth/ | http://keycloak.keycloak26/auth/ |
+| keycloak-internal-url | http://keycloak.keycloak | http://keycloak.keycloak26 |
+
+Use the actual source and target namespaces if they are different.
+
+The external IAM URL remains unchanged.
+
+### 9.2 Update Keycloak Secrets
+
+Identify the namespaces containing the Keycloak Secret:
+
+```bash
+kubectl get secrets -A | awk '$2 == "keycloak"'
+```
+
+Update the required administrator credentials in the applicable
+MOSIP application namespaces using the new Keycloak 26 credentials.
+
+### 9.3 Copy Keycloak Client Secrets
+
+If required, copy the existing keycloak-client-secrets Secret
+into the new namespace after verifying the migrated client credentials.
+
+```bash
+kubectl get secret keycloak-client-secrets -n "$OLD_NS" -o json \
+  | jq --arg ns "$NS" '.metadata = {
+      name: "keycloak-client-secrets",
+      namespace: $ns
+    }' \
+  | kubectl create -f -
+```
+
+Verify:
+
+```bash
+kubectl get secret keycloak-client-secrets -n "$NS"
+```
+
+If the target Secret already exists, compare its contents
+before making changes.
+
+> Retain the original application configuration values for rollback.
+
+---
+
+## Step 10: Restart MOSIP Application Pods
+
+After updating the required ConfigMaps and Secrets, perform
+a rolling restart of the affected MOSIP application pods.
+
+Example:
+
+```bash
+kubectl rollout restart deployment/<deployment-name> -n <namespace>
+```
+
+Restart only the applications affected by the Keycloak migration.
+
+Restarting PostgreSQL, Kafka and SoftHSM is not required
+solely for this migration.
+
+---
+
+## Step 11: Post-Migration Verification
+
+- [ ] Keycloak 26 pods are running.
+- [ ] Existing IAM URL is accessible.
+- [ ] MOSIP realm is available.
+- [ ] Clients are available.
+- [ ] User count matches.
+- [ ] Service accounts are retained.
+- [ ] Client roles and service account roles are verified.
+- [ ] Authorization policies are available.
+- [ ] Dependent permissions are retained.
+- [ ] Existing user login is working.
+- [ ] Client credentials authentication is working.
+- [ ] Authorization policy evaluation is working.
+- [ ] AuthManager and UserInfo endpoint are working.
+- [ ] Custom themes and SPI compatibility are verified.
+- [ ] PMS/PMP login and registration are working.
+- [ ] MOSIP application functionality is verified.
 
 ---
 
@@ -481,7 +789,10 @@ planned application cutover.
 
 ### Keycloak 16
 
-Legacy JavaScript code is stored directly inside the authorization policy configuration.
+In Keycloak 16, JavaScript authorization code is stored directly
+inside the authorization policy configuration.
+
+Example:
 
 ```json
 {
@@ -497,7 +808,10 @@ Legacy JavaScript code is stored directly inside the authorization policy config
 
 ### Keycloak 26
 
-The JavaScript code is moved into a registered provider JAR.
+In Keycloak 26, JavaScript authorization policies are deployed
+as registered script providers.
+
+Example:
 
 ```json
 {
@@ -509,11 +823,12 @@ The JavaScript code is moved into a registered provider JAR.
 }
 ```
 
-The provider type is changed because Keycloak 26 uses deployed
-JavaScript providers instead of legacy inline JavaScript policies.
+The original JavaScript code is moved into the provider JAR.
 
-The empty `config` does not indicate missing authorization logic.
-The original JavaScript code is available inside the provider JAR.
+The empty config does not indicate missing authorization logic.
+The JavaScript code is available inside the provider JAR.
+
+The provider type is generated dynamically for each policy.
 
 ### Keycloak 16 vs Keycloak 26
 
@@ -524,23 +839,40 @@ The original JavaScript code is available inside the provider JAR.
 | Policy name | Original | Preserved |
 | Policy logic | Original | Preserved |
 | Decision strategy | Original | Preserved |
-| Dependent permissions | Available | Preserved |
-| Image rebuild | Not required | Not required |
+| Dependent permissions | Original | Preserved |
 
 ---
 
 ## Multiple Client Authorization Policy Support
 
-The migration script dynamically identifies legacy JavaScript
+The migration script automatically identifies legacy JavaScript
 authorization policies across all exported clients.
 
-Multiple authorization policies are packaged into a single provider JAR.
+All identified JavaScript policies are packaged into a single
+provider JAR and stored in a single Kubernetes Secret.
 
-There is no need to create separate JAR files or Kubernetes Secrets
-for each client.
+There is no need to manually configure each client or create
+separate provider JAR files.
 
-The original policy logic and dependent permissions are preserved
-during conversion.
+### Verify the JAR Contents
+
+```bash
+cd "$BACKUP_DIR"
+
+unzip -l mosip-authz-policies.jar
+```
+
+Verify the provider registration configuration:
+
+```bash
+unzip -p mosip-authz-policies.jar META-INF/keycloak-scripts.json
+```
+
+Verify the original JavaScript code:
+
+```bash
+unzip -p mosip-authz-policies.jar '*.js'
+```
 
 ---
 
@@ -548,8 +880,8 @@ during conversion.
 
 | Mode | Description |
 | --- | --- |
-| prepare | Converts authorization policies and creates the provider JAR and Kubernetes Secret |
-| migrate | Imports realm, users, clients and authorization policies, followed by structural verification |
+| prepare | Converts authorization policies and creates the provider JAR and Kubernetes Secret before installation |
+| migrate | Imports realm, users, clients and authorization policies after installation and performs structural verification |
 
 ---
 
@@ -557,15 +889,16 @@ during conversion.
 
 ```mermaid
 flowchart TD
-    A[Keycloak 16 Backup] --> B[Prepare Authorization Policies]
-    B --> C[Generate Provider JAR]
-    C --> D[Create Kubernetes Secret]
-    D --> E[Update Existing values.yaml]
-    E --> F[Install Keycloak 26]
-    F --> G[Verify Provider Registration]
-    G --> H[Configure IAM Gateway]
-    H --> I[Migrate Realm and Users]
-    I --> J[Structural Verification]
+    A[Export Keycloak 16 Realm and Users]
+    A --> B[Prepare Authorization Policies]
+    B --> C[Generate Provider JAR and Secret]
+    C --> D[Update install.sh and values.yaml]
+    D --> E[Install Keycloak 26]
+    E --> F[Verify Keycloak and Provider JAR]
+    F --> G[Switch IAM Gateway]
+    G --> H[Migrate Realm and Users]
+    H --> I[Verify Authorization Policies]
+    I --> J[Update MOSIP Application Configuration]
     J --> K[Functional Testing]
 ```
 
@@ -573,7 +906,8 @@ flowchart TD
 
 ## Rollback
 
-If migration or application validation fails, disable the new Gateway:
+If any critical issues occur after migration, disable the
+new Keycloak 26 Gateway:
 
 ```bash
 kubectl patch gateway keycloak -n "$NS" \
@@ -581,29 +915,40 @@ kubectl patch gateway keycloak -n "$NS" \
   -p '{"spec":{"selector":{"istio":"ingressgateway-disabled"}}}'
 ```
 
-Restore the original Keycloak Gateway selector:
+Restore the original Keycloak 16 Gateway selector:
 
 ```bash
-kubectl patch gateway keycloak -n keycloak \
+kubectl patch gateway keycloak -n "$OLD_NS" \
   --type=json \
   --patch-file "$BACKUP_DIR/keycloak16-gateway-rollback.json"
 ```
 
-Verify that the original IAM endpoint is accessible.
+If MOSIP application ConfigMaps or Secrets were updated,
+restore their original values and restart the affected applications.
 
-If application ConfigMaps or Secrets were changed during cutover,
-restore their original configurations as well.
+Verify the existing IAM URL and application functionality.
+
+Since the existing Keycloak 16 deployment and database are retained,
+there is no need to reinstall Keycloak 16.
 
 ---
 
 ## Important Notes
 
 - Do not modify the original realm and user backup files.
+- Do not upload sensitive backup files to GitHub.
 - Do not delete the authorization provider Secret.
-- Do not delete the existing Keycloak deployment or database
-  until migration and functional testing are completed.
-- Keep sensitive backup files outside the GitHub repository.
-- The Keycloak scripts feature is a preview feature.
-- Review legacy JavaScript policy logic before production deployment.
+- Retain the existing Keycloak deployment until migration is validated.
+- The migration script currently supports the mosip realm.
+- The scripts feature in Keycloak is a preview feature.
+- Review the original JavaScript policy logic before production use.
 - Structural verification does not guarantee functional compatibility.
-- Complete live validation of the updated Bash workflow before production use.
+- Complete live migration and functional testing before production use.
+
+---
+
+## References
+
+- [MOSIP IAM Deployment and Export Documentation](https://github.com/mosip/mosip-infra/tree/v1.2.1.1/deployment/v3/external/iam)
+- [Keycloak Server Developer Guide](https://www.keycloak.org/docs/latest/server_development/)
+- [Keycloak Server Configuration](https://www.keycloak.org/server/configuration)
