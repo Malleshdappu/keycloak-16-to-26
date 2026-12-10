@@ -363,7 +363,7 @@ Update the environment-specific values.
 
 | Variable | Description |
 |---|---|
-| KUBE_CONTEXT | Target Kubernetes context |
+| KUBE_CONTEXT | Target Kubernetes context Name | command: kubectl config current-context |
 | KEYCLOAK_NAMESPACE | Keycloak namespace |
 | KEYCLOAK_STATEFULSET | Keycloak StatefulSet name |
 | KEYCLOAK_CONTAINER | Keycloak container name |
